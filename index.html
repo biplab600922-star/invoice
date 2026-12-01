@@ -582,7 +582,13 @@
     <section class="preview-pane" aria-label="Live Invoice Preview">
       <div class="preview-toolbar no-print">
         <div class="preview-info">
-          <span class="preview-label">Live A4 Preview</span>
+          <span class="preview-label">Live Preview</span>
+          <select id="pageLayoutSelect" data-path="design.pageLayout" class="select-page-layout" aria-label="Page Size and Orientation" title="Page Size & Orientation for PDF, JPG & Print">
+            <option value="a4-portrait">A4 Portrait</option>
+            <option value="a4-landscape">A4 Landscape</option>
+            <option value="letter-portrait">Letter Portrait</option>
+            <option value="letter-landscape">Letter Landscape</option>
+          </select>
           <span id="previewMetaSummary" class="preview-sub">A4 • 210 × 297 mm</span>
         </div>
         <div class="zoom-controls">

@@ -1,70 +1,81 @@
 /**
- * INVOICE STUDIO — CLIENT-SIDE APPLICATION ENGINE
+ * INVOICE STUDIO — Application Engine (Pure Vanilla JavaScript)
  * Architecture:
- *  1. StorageEngine (IndexedDB for invoices & logos + LocalStorage for preferences)
- *  2. CalculationEngine (Decimal-safe currency & tax arithmetic)
- *  3. ColorEngine (Canvas PNG dominant color extraction + WCAG contrast adaptation)
- *  4. DocumentRenderer (Multi-page A4 layout engine for Classic, Modern & Minimal templates)
- *  5. ExportEngine (Dedicated offscreen A4 PDF & JPG exporter)
- *  6. AppController (Centralized state, safe DOM binding, debounced autosave)
+ *  1. Universal Data Model & Helpers
+ *  2. StorageEngine (IndexedDB for invoices/logos + LocalStorage for UI settings)
+ *  3. ColorEngine (Canvas dominant PNG color extraction & contrast adaptation)
+ *  4. CalculationEngine (Decimal-safe financial calculations, discounts, inclusive/exclusive tax, payment status)
+ *  5. DocumentRenderer (Shared empty-field-aware rendering & 3 templates: Classic, Modern, Minimal)
+ *  6. ExportEngine (Fixed A4 multi-page PDF, JPG & Print renderer)
+ *  7. AppController (State synchronization, debounced autosave, modal & toast managers)
  */
 
 (() => {
   'use strict';
 
   /* ==========================================================================
-     1. CONSTANTS & CURRENCY CONFIGURATION
+     1. UNIVERSAL INVOICE DATA MODEL & UTILITIES
      ========================================================================== */
+
   const CURRENCY_CONFIG = {
-    INR: { locale: 'en-IN', decimals: 2, symbol: '₹' },
-    USD: { locale: 'en-US', decimals: 2, symbol: '$' },
-    EUR: { locale: 'de-DE', decimals: 2, symbol: '€' },
-    GBP: { locale: 'en-GB', decimals: 2, symbol: '£' },
-    AED: { locale: 'en-AE', decimals: 2, symbol: 'AED' },
-    CAD: { locale: 'en-CA', decimals: 2, symbol: 'CA$' },
-    AUD: { locale: 'en-AU', decimals: 2, symbol: 'A$' },
-    SGD: { locale: 'en-SG', decimals: 2, symbol: 'S$' },
-    JPY: { locale: 'ja-JP', decimals: 0, symbol: '¥' },
-    BDT: { locale: 'bn-BD', decimals: 2, symbol: '৳' },
-    NPR: { locale: 'ne-NP', decimals: 2, symbol: 'NPR' }
+    INR: { locale: 'en-IN', decimals: 2 },
+    USD: { locale: 'en-US', decimals: 2 },
+    EUR: { locale: 'de-DE', decimals: 2 },
+    GBP: { locale: 'en-GB', decimals: 2 },
+    AED: { locale: 'en-AE', decimals: 2 },
+    CAD: { locale: 'en-CA', decimals: 2 },
+    AUD: { locale: 'en-AU', decimals: 2 },
+    SGD: { locale: 'en-SG', decimals: 2 },
+    JPY: { locale: 'ja-JP', decimals: 0 },
+    BDT: { locale: 'en-BD', decimals: 2 },
+    NPR: { locale: 'en-NP', decimals: 2 }
   };
 
-  const DEFAULT_ACCENT = '#2563EB';
-  const MAX_LOGO_BYTES = 5 * 1024 * 1024; // 5 MB
-
-  function getTodayISO() {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+  function getLocalISODate(offsetDays = 0) {
+    const d = new Date();
+    d.setDate(d.getDate() + offsetDays);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
   }
 
-  function generateUUID() {
-    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
-    return 'inv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9);
+  function generateId(prefix = 'inv') {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return `${prefix}_${window.crypto.randomUUID()}`;
+    }
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   }
 
   function createEmptyItem() {
     return {
-      id: generateUUID(),
+      id: generateId('item'),
       name: '',
       description: '',
       quantity: 1,
       unit: '',
       unitPrice: 0,
-      discount: { type: 'percentage', value: 0 },
-      tax: { enabled: false, rate: 0, label: '', category: 'GST' }
+      discount: {
+        type: 'percentage', // 'percentage' | 'fixed'
+        value: 0
+      },
+      tax: {
+        enabled: false,
+        rate: 0,
+        label: '',
+        category: 'GST'
+      }
     };
   }
 
-  function createDefaultInvoice(invoiceNumber = 'INV-2026-001', template = 'classic') {
-    const nowIso = new Date().toISOString();
+  function createDefaultInvoice(customNumber = null, defaultTemplate = 'classic') {
+    const now = new Date().toISOString();
+    const year = new Date().getFullYear();
     return {
-      id: generateUUID(),
+      id: generateId('inv'),
       company: {
         name: '',
-        logo: null,
+        logo: null, // Data URL (PNG)
         address: '',
         city: '',
         state: '',
@@ -91,9 +102,9 @@
         extra: ''
       },
       invoice: {
-        number: invoiceNumber,
+        number: customNumber || `INV-${year}-001`,
         type: 'INVOICE',
-        issueDate: getTodayISO(),
+        issueDate: getLocalISODate(0),
         dueDate: '',
         purchaseOrder: '',
         reference: '',
@@ -102,46 +113,97 @@
       },
       items: [createEmptyItem()],
       taxSettings: {
-        mode: 'exclusive',
+        mode: 'exclusive', // 'exclusive' | 'inclusive'
         roundingStrategy: 'currency-precision',
         taxSummaryEnabled: true
       },
       discount: {
         enabled: false,
-        type: 'percentage',
+        type: 'percentage', // 'percentage' | 'fixed'
         value: 0
       },
       charges: {
-        shipping: { enabled: false, amount: 0, taxEnabled: false, taxRate: 0 },
-        other: { enabled: false, label: '', amount: 0, taxEnabled: false, taxRate: 0 }
+        shipping: {
+          enabled: false,
+          amount: 0,
+          taxEnabled: false,
+          taxRate: 0
+        },
+        other: {
+          enabled: false,
+          label: 'Handling Charge',
+          amount: 0,
+          taxEnabled: false,
+          taxRate: 0
+        }
       },
       payment: {
+        method: '',
+        customMethod: '',
+        amountPaid: 0,
         bankName: '',
         accountHolder: '',
         accountNumber: '',
         ifsc: '',
         swift: '',
         upi: '',
-        method: '',
+        reference: '',
         instructions: ''
       },
       notes: '',
       terms: '',
       footerText: '',
       design: {
-        template: template,
-        accentColor: DEFAULT_ACCENT,
+        template: defaultTemplate, // 'classic' | 'modern' | 'minimal'
+        accentColor: '#2563EB',
         extractedColor: null,
         autoColor: true
       },
-      createdAt: nowIso,
-      updatedAt: nowIso
+      createdAt: now,
+      updatedAt: now
     };
   }
+
+  /**
+   * Safe DOM element helper (prevents XSS by strictly using textContent/attributes)
+   */
+  const DOM = {
+    el(tag, className = '', text = null) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== null && text !== undefined) {
+        node.textContent = String(text);
+      }
+      return node;
+    },
+    hasText(val) {
+      return typeof val === 'string' && val.trim().length > 0;
+    },
+    sanitizeFilename(name) {
+      return String(name || 'Invoice')
+        .trim()
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '') || 'Invoice';
+    },
+    formatDate(isoStr) {
+      if (!DOM.hasText(isoStr)) return '';
+      const parts = isoStr.split('-');
+      if (parts.length !== 3) return isoStr;
+      const dateObj = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      if (Number.isNaN(dateObj.getTime())) return isoStr;
+      return dateObj.toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+      });
+    }
+  };
 
   /* ==========================================================================
      2. STORAGE ENGINE (IndexedDB + LocalStorage)
      ========================================================================== */
+
   const StorageEngine = {
     DB_NAME: 'InvoiceStudioDB',
     DB_VERSION: 1,
@@ -150,56 +212,63 @@
     db: null,
 
     async init() {
+      if (!('indexedDB' in window)) {
+        throw new Error('IndexedDB is not supported in this browser.');
+      }
       return new Promise((resolve, reject) => {
-        if (!window.indexedDB) {
-          reject(new Error('IndexedDB is not supported in this browser.'));
-          return;
-        }
-        const req = indexedDB.open(this.DB_NAME, this.DB_VERSION);
-        req.onupgradeneeded = (event) => {
+        const request = window.indexedDB.open(this.DB_NAME, this.DB_VERSION);
+        request.onupgradeneeded = (event) => {
           const db = event.target.result;
           if (!db.objectStoreNames.contains(this.STORE_INVOICES)) {
             const store = db.createObjectStore(this.STORE_INVOICES, { keyPath: 'id' });
             store.createIndex('updatedAt', 'updatedAt', { unique: false });
           }
         };
-        req.onsuccess = (event) => {
+        request.onsuccess = (event) => {
           this.db = event.target.result;
           resolve(this.db);
         };
-        req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB.'));
+        request.onerror = () => {
+          reject(request.error || new Error('Failed to open IndexedDB.'));
+        };
       });
     },
 
-    async saveInvoice(invoiceData) {
+    getPrefs() {
+      try {
+        const raw = window.localStorage.getItem(this.PREFS_KEY);
+        return raw ? JSON.parse(raw) : { lastInvoiceId: null, defaultTemplate: 'classic' };
+      } catch {
+        return { lastInvoiceId: null, defaultTemplate: 'classic' };
+      }
+    },
+
+    savePrefs(partial) {
+      try {
+        const current = this.getPrefs();
+        window.localStorage.setItem(this.PREFS_KEY, JSON.stringify({ ...current, ...partial }));
+      } catch {
+        // Ignore LocalStorage quota issues
+      }
+    },
+
+    async saveInvoice(invoiceObj) {
       if (!this.db) await this.init();
+      const record = JSON.parse(JSON.stringify(invoiceObj));
+      record.updatedAt = new Date().toISOString();
+      if (!record.createdAt) record.createdAt = record.updatedAt;
+
       return new Promise((resolve, reject) => {
         const tx = this.db.transaction([this.STORE_INVOICES], 'readwrite');
         const store = tx.objectStore(this.STORE_INVOICES);
-        const clone = JSON.parse(JSON.stringify(invoiceData));
-        clone.updatedAt = new Date().toISOString();
-        const req = store.put(clone);
-        req.onsuccess = () => resolve(clone);
-        req.onerror = () => reject(req.error || new Error('Failed to save invoice to IndexedDB.'));
-      });
-    },
-
-    async getAllInvoices() {
-      if (!this.db) await this.init();
-      return new Promise((resolve, reject) => {
-        const tx = this.db.transaction([this.STORE_INVOICES], 'readonly');
-        const store = tx.objectStore(this.STORE_INVOICES);
-        const req = store.getAll();
-        req.onsuccess = () => {
-          const list = req.result || [];
-          list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-          resolve(list);
-        };
-        req.onerror = () => reject(req.error || new Error('Failed to read invoices.'));
+        const req = store.put(record);
+        req.onsuccess = () => resolve(record);
+        req.onerror = () => reject(req.error || new Error('Failed to save invoice.'));
       });
     },
 
     async getInvoiceById(id) {
+      if (!id) return null;
       if (!this.db) await this.init();
       return new Promise((resolve, reject) => {
         const tx = this.db.transaction([this.STORE_INVOICES], 'readonly');
@@ -210,75 +279,226 @@
       });
     },
 
+    async getAllInvoices() {
+      if (!this.db) await this.init();
+      return new Promise((resolve, reject) => {
+        const tx = this.db.transaction([this.STORE_INVOICES], 'readonly');
+        const store = tx.objectStore(this.STORE_INVOICES);
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const list = Array.isArray(req.result) ? req.result : [];
+          list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+          resolve(list);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    },
+
     async deleteInvoice(id) {
       if (!this.db) await this.init();
       return new Promise((resolve, reject) => {
         const tx = this.db.transaction([this.STORE_INVOICES], 'readwrite');
         const store = tx.objectStore(this.STORE_INVOICES);
         const req = store.delete(id);
-        req.onsuccess = () => resolve();
+        req.onsuccess = () => resolve(true);
         req.onerror = () => reject(req.error);
       });
-    },
-
-    getPrefs() {
-      try {
-        const raw = localStorage.getItem(this.PREFS_KEY);
-        return raw ? JSON.parse(raw) : { defaultTemplate: 'classic', lastInvoiceId: null, zoom: 1 };
-      } catch (_) {
-        return { defaultTemplate: 'classic', lastInvoiceId: null, zoom: 1 };
-      }
-    },
-
-    savePrefs(partial) {
-      try {
-        const current = this.getPrefs();
-        localStorage.setItem(this.PREFS_KEY, JSON.stringify({ ...current, ...partial }));
-      } catch (_) {
-        // Ignore LocalStorage quota issues in restricted contexts
-      }
     }
   };
 
   /* ==========================================================================
-     3. FINANCIAL CALCULATION ENGINE (Decimal Precision & Tax Allocation)
+     3. COLOR ENGINE (Native Canvas Dominant Logo Color & Contrast Adaptation)
      ========================================================================== */
+
+  const ColorEngine = {
+    DEFAULT_ACCENT: '#2563EB',
+
+    extractDominantColor(dataUrl) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const maxDim = 96;
+            const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+            const w = Math.max(1, Math.round(img.width * scale));
+            const h = Math.max(1, Math.round(img.height * scale));
+
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(img, 0, 0, w, h);
+
+            const { data } = ctx.getImageData(0, 0, w, h);
+            const buckets = new Map();
+
+            for (let i = 0; i < data.length; i += 4) {
+              const r = data[i];
+              const g = data[i + 1];
+              const b = data[i + 2];
+              const a = data[i + 3];
+
+              // Ignore fully or mostly transparent pixels
+              if (a < 90) continue;
+
+              // Skip near-pure white backgrounds
+              const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+              if (brightness > 245) continue;
+
+              const maxC = Math.max(r, g, b);
+              const minC = Math.min(r, g, b);
+              const saturation = maxC === 0 ? 0 : (maxC - minC) / maxC;
+
+              // Quantize into 24-step buckets to group similar brand tones
+              const qr = Math.round(r / 24) * 24;
+              const qg = Math.round(g / 24) * 24;
+              const qb = Math.round(b / 24) * 24;
+              const key = `${qr},${qg},${qb}`;
+
+              // Weight saturated brand colors higher than neutral grays/blacks
+              const alphaWeight = a / 255;
+              const satBoost = brightness < 35 ? 0.5 : 1 + saturation * 2.4;
+              const weight = alphaWeight * satBoost;
+
+              const entry = buckets.get(key) || { weight: 0, rSum: 0, gSum: 0, bSum: 0, count: 0 };
+              entry.weight += weight;
+              entry.rSum += r;
+              entry.gSum += g;
+              entry.bSum += b;
+              entry.count += 1;
+              buckets.set(key, entry);
+            }
+
+            if (buckets.size === 0) {
+              resolve(this.DEFAULT_ACCENT);
+              return;
+            }
+
+            let best = null;
+            for (const entry of buckets.values()) {
+              if (!best || entry.weight > best.weight) {
+                best = entry;
+              }
+            }
+
+            const avgR = Math.round(best.rSum / best.count);
+            const avgG = Math.round(best.gSum / best.count);
+            const avgB = Math.round(best.bSum / best.count);
+            resolve(this.rgbToHex(avgR, avgG, avgB));
+          } catch {
+            resolve(this.DEFAULT_ACCENT);
+          }
+        };
+        img.onerror = () => resolve(this.DEFAULT_ACCENT);
+        img.src = dataUrl;
+      });
+    },
+
+    hexToRgb(hex) {
+      const clean = String(hex || '').replace('#', '').trim();
+      if (clean.length !== 6) return { r: 37, g: 99, b: 235 };
+      const num = parseInt(clean, 16);
+      if (Number.isNaN(num)) return { r: 37, g: 99, b: 235 };
+      return {
+        r: (num >> 16) & 255,
+        g: (num >> 8) & 255,
+        b: num & 255
+      };
+    },
+
+    rgbToHex(r, g, b) {
+      const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+      return '#' + [clamp(r), clamp(g), clamp(b)].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+    },
+
+    getLuminance({ r, g, b }) {
+      const srgb = [r, g, b].map((v) => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * srgb[0] + 0.7152 * srgb[1] + 0.0722 * srgb[2];
+    },
+
+    /**
+     * Preserves the original brand accent color for borders/accents while producing
+     * a high-contrast text variant when placed on white paper, and crisp foreground
+     * text when placed on solid accent fills.
+     */
+    getPalette(hexColor) {
+      const baseHex = /^#[0-9A-Fa-f]{6}$/.test(hexColor || '') ? hexColor.toUpperCase() : this.DEFAULT_ACCENT;
+      const rgb = this.hexToRgb(baseHex);
+      const lum = this.getLuminance(rgb);
+
+      // Contrast ratio against white (#FFFFFF, lum = 1.0)
+      const contrastOnWhite = 1.05 / (lum + 0.05);
+
+      // Darken text variant if the chosen accent is very bright (e.g. yellow/cyan)
+      let textRgb = { ...rgb };
+      let safety = 0;
+      while (1.05 / (this.getLuminance(textRgb) + 0.05) < 4.5 && safety < 14) {
+        textRgb.r *= 0.86;
+        textRgb.g *= 0.86;
+        textRgb.b *= 0.86;
+        safety += 1;
+      }
+
+      const textHex = contrastOnWhite >= 4.5 ? baseHex : this.rgbToHex(textRgb.r, textRgb.g, textRgb.b);
+      const onAccentText = lum > 0.42 ? '#0F172A' : '#FFFFFF';
+      const softBg = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.08)`;
+      const borderTint = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.25)`;
+
+      return {
+        accent: baseHex,
+        accentText: textHex,
+        onAccentText,
+        softBg,
+        borderTint
+      };
+    }
+  };
+
+  /* ==========================================================================
+     4. FINANCIAL CALCULATION ENGINE
+     ========================================================================== */
+
   const CalculationEngine = {
     getDecimals(currency) {
       return CURRENCY_CONFIG[currency]?.decimals ?? 2;
     },
 
-    round(val, decimals = 2) {
-      if (!Number.isFinite(val)) return 0;
+    round(value, decimals = 2) {
+      if (!Number.isFinite(value)) return 0;
       const factor = Math.pow(10, decimals);
-      return Math.round((val + Number.EPSILON) * factor) / factor;
+      return Math.round((value + Number.EPSILON) * factor) / factor;
     },
 
-    safeNum(val, min = 0) {
-      const n = parseFloat(val);
-      if (!Number.isFinite(n) || n < min) return min;
-      return n;
+    safeNum(val, fallback = 0) {
+      if (val === '' || val === null || val === undefined) return fallback;
+      const cleaned = typeof val === 'string' ? val.replace(/,/g, '').trim() : val;
+      const n = Number(cleaned);
+      return Number.isFinite(n) && n >= 0 ? n : fallback;
     },
 
     formatCurrency(amount, currency = 'INR') {
-      const cfg = CURRENCY_CONFIG[currency] || CURRENCY_CONFIG.INR;
-      const safeVal = Number.isFinite(amount) ? amount : 0;
+      const decimals = this.getDecimals(currency);
+      const locale = CURRENCY_CONFIG[currency]?.locale || 'en-US';
+      const cleanVal = this.round(Number.isFinite(amount) ? amount : 0, decimals);
       try {
-        return new Intl.NumberFormat(cfg.locale, {
+        return new Intl.NumberFormat(locale, {
           style: 'currency',
-          currency: currency,
-          minimumFractionDigits: cfg.decimals,
-          maximumFractionDigits: cfg.decimals
-        }).format(safeVal);
-      } catch (_) {
-        return `${cfg.symbol} ${safeVal.toFixed(cfg.decimals)}`;
+          currency,
+          minimumFractionDigits: decimals,
+          maximumFractionDigits: decimals
+        }).format(cleanVal);
+      } catch {
+        return `${currency} ${cleanVal.toFixed(decimals)}`;
       }
     },
 
     calculate(invoiceData) {
       const currency = invoiceData.invoice?.currency || 'INR';
       const decimals = this.getDecimals(currency);
-      const isInclusive = invoiceData.taxSettings?.mode === 'inclusive';
+      const taxMode = invoiceData.taxSettings?.mode === 'inclusive' ? 'inclusive' : 'exclusive';
 
       let grossSubtotal = 0;
       let totalItemDiscounts = 0;
@@ -325,55 +545,55 @@
       // Pass 2: Invoice-level discount (allocated proportionally across discounted items)
       let invoiceDiscountTotal = 0;
       if (invoiceData.discount?.enabled && postItemDiscountSubtotal > 0) {
-        const invDiscType = invoiceData.discount.type || 'percentage';
         const invDiscVal = this.safeNum(invoiceData.discount.value, 0);
-        if (invDiscType === 'percentage') {
-          invoiceDiscountTotal = postItemDiscountSubtotal * (Math.min(100, invDiscVal) / 100);
+        if (invoiceData.discount.type === 'percentage') {
+          const clampedPct = Math.min(100, invDiscVal);
+          invoiceDiscountTotal = postItemDiscountSubtotal * (clampedPct / 100);
         } else {
           invoiceDiscountTotal = Math.min(postItemDiscountSubtotal, invDiscVal);
         }
       }
 
-      // Pass 3: Tax calculation per line item (Exclusive vs Inclusive)
+      // Pass 3: Item taxes & line totals
       let taxableAmountTotal = 0;
-      let taxTotal = 0;
-      const taxBreakdownMap = new Map();
+      let itemsTaxTotal = 0;
+      const taxSummaryMap = new Map();
+
+      const addTaxBucket = (category, rate, taxable, taxAmt) => {
+        if (rate <= 0 || taxAmt <= 0) return;
+        const cat = (category || 'Tax').trim();
+        const key = `${cat}@${rate}`;
+        const existing = taxSummaryMap.get(key) || {
+          category: cat,
+          rate,
+          taxableAmount: 0,
+          taxAmount: 0
+        };
+        existing.taxableAmount += taxable;
+        existing.taxAmount += taxAmt;
+        taxSummaryMap.set(key, existing);
+      };
 
       computedItems.forEach((ci) => {
-        const share = postItemDiscountSubtotal > 0 ? ci.afterItemDiscount / postItemDiscountSubtotal : 0;
-        ci.allocatedInvDiscount = invoiceDiscountTotal * share;
+        if (invoiceDiscountTotal > 0 && postItemDiscountSubtotal > 0) {
+          ci.allocatedInvDiscount = invoiceDiscountTotal * (ci.afterItemDiscount / postItemDiscountSubtotal);
+        }
         const netAfterAllDiscounts = Math.max(0, ci.afterItemDiscount - ci.allocatedInvDiscount);
 
         const taxEnabled = Boolean(ci.raw.tax?.enabled);
         const taxRate = taxEnabled ? Math.min(100, this.safeNum(ci.raw.tax?.rate, 0)) : 0;
 
-        if (taxEnabled && taxRate > 0) {
-          if (isInclusive) {
-            // Extract tax from tax-inclusive amount without double-adding
-            const base = netAfterAllDiscounts / (1 + taxRate / 100);
-            ci.taxableBase = base;
-            ci.taxAmount = netAfterAllDiscounts - base;
+        if (taxRate > 0 && netAfterAllDiscounts > 0) {
+          if (taxMode === 'inclusive') {
+            ci.taxableBase = netAfterAllDiscounts / (1 + taxRate / 100);
+            ci.taxAmount = netAfterAllDiscounts - ci.taxableBase;
             ci.lineTotal = netAfterAllDiscounts;
           } else {
-            // Tax-exclusive: calculate tax on discounted taxable base
             ci.taxableBase = netAfterAllDiscounts;
-            ci.taxAmount = netAfterAllDiscounts * (taxRate / 100);
-            ci.lineTotal = netAfterAllDiscounts + ci.taxAmount;
+            ci.taxAmount = ci.taxableBase * (taxRate / 100);
+            ci.lineTotal = ci.taxableBase + ci.taxAmount;
           }
-
-          const category = (ci.raw.tax?.category || 'Tax').trim();
-          const customLabel = (ci.raw.tax?.label || '').trim();
-          const key = `${category}|${customLabel}|${taxRate}`;
-          const prev = taxBreakdownMap.get(key) || {
-            category,
-            label: customLabel,
-            rate: taxRate,
-            taxable: 0,
-            tax: 0
-          };
-          prev.taxable += ci.taxableBase;
-          prev.tax += ci.taxAmount;
-          taxBreakdownMap.set(key, prev);
+          addTaxBucket(ci.raw.tax?.category || 'GST', taxRate, ci.taxableBase, ci.taxAmount);
         } else {
           ci.taxableBase = netAfterAllDiscounts;
           ci.taxAmount = 0;
@@ -381,643 +601,325 @@
         }
 
         taxableAmountTotal += ci.taxableBase;
-        taxTotal += ci.taxAmount;
-
-        // Round display fields for item row consistency
-        ci.lineGrossRounded = this.round(ci.lineGross, decimals);
-        ci.itemDiscountRounded = this.round(ci.itemDiscountAmt, decimals);
-        ci.taxAmountRounded = this.round(ci.taxAmount, decimals);
-        ci.lineTotalRounded = this.round(ci.lineTotal, decimals);
+        itemsTaxTotal += ci.taxAmount;
       });
 
-      // Pass 4: Shipping & Additional Charges
+      // Pass 4: Shipping & Additional Charges (taxed only if explicitly configured > 0)
       let shippingAmount = 0;
       let shippingTax = 0;
       if (invoiceData.charges?.shipping?.enabled) {
         shippingAmount = this.safeNum(invoiceData.charges.shipping.amount, 0);
-        const sRate = Math.min(100, this.safeNum(invoiceData.charges.shipping.taxRate, 0));
-        if (shippingAmount > 0 && sRate > 0) {
-          shippingTax = isInclusive
-            ? shippingAmount - shippingAmount / (1 + sRate / 100)
-            : shippingAmount * (sRate / 100);
-          const key = `Shipping Tax||${sRate}`;
-          const prev = taxBreakdownMap.get(key) || { category: 'Shipping Tax', label: '', rate: sRate, taxable: 0, tax: 0 };
-          prev.taxable += isInclusive ? shippingAmount - shippingTax : shippingAmount;
-          prev.tax += shippingTax;
-          taxBreakdownMap.set(key, prev);
+        const shipRate = Math.min(100, this.safeNum(invoiceData.charges.shipping.taxRate, 0));
+        if (shippingAmount > 0 && shipRate > 0) {
+          if (taxMode === 'inclusive') {
+            const base = shippingAmount / (1 + shipRate / 100);
+            shippingTax = shippingAmount - base;
+            addTaxBucket('Shipping Tax', shipRate, base, shippingTax);
+          } else {
+            shippingTax = shippingAmount * (shipRate / 100);
+            addTaxBucket('Shipping Tax', shipRate, shippingAmount, shippingTax);
+          }
         }
       }
 
-      let otherAmount = 0;
-      let otherTax = 0;
-      const otherLabel = (invoiceData.charges?.other?.label || '').trim() || 'Additional Charge';
+      let otherChargeAmount = 0;
+      let otherChargeTax = 0;
+      const otherChargeLabel = DOM.hasText(invoiceData.charges?.other?.label)
+        ? invoiceData.charges.other.label.trim()
+        : 'Additional Charge';
+
       if (invoiceData.charges?.other?.enabled) {
-        otherAmount = this.safeNum(invoiceData.charges.other.amount, 0);
-        const oRate = Math.min(100, this.safeNum(invoiceData.charges.other.taxRate, 0));
-        if (otherAmount > 0 && oRate > 0) {
-          otherTax = isInclusive
-            ? otherAmount - otherAmount / (1 + oRate / 100)
-            : otherAmount * (oRate / 100);
-          const key = `${otherLabel} Tax||${oRate}`;
-          const prev = taxBreakdownMap.get(key) || { category: `${otherLabel} Tax`, label: '', rate: oRate, taxable: 0, tax: 0 };
-          prev.taxable += isInclusive ? otherAmount - otherTax : otherAmount;
-          prev.tax += otherTax;
-          taxBreakdownMap.set(key, prev);
+        otherChargeAmount = this.safeNum(invoiceData.charges.other.amount, 0);
+        const otherRate = Math.min(100, this.safeNum(invoiceData.charges.other.taxRate, 0));
+        if (otherChargeAmount > 0 && otherRate > 0) {
+          if (taxMode === 'inclusive') {
+            const base = otherChargeAmount / (1 + otherRate / 100);
+            otherChargeTax = otherChargeAmount - base;
+            addTaxBucket('Charge Tax', otherRate, base, otherChargeTax);
+          } else {
+            otherChargeTax = otherChargeAmount * (otherRate / 100);
+            addTaxBucket('Charge Tax', otherRate, otherChargeAmount, otherChargeTax);
+          }
         }
       }
 
-      const combinedTax = this.round(taxTotal + shippingTax + otherTax, decimals);
-      const roundedGross = this.round(grossSubtotal, decimals);
-      const roundedItemDisc = this.round(totalItemDiscounts, decimals);
-      const roundedInvDisc = this.round(invoiceDiscountTotal, decimals);
+      const totalTax = this.round(itemsTaxTotal + shippingTax + otherChargeTax, decimals);
       const roundedTaxable = this.round(taxableAmountTotal, decimals);
       const roundedShipping = this.round(shippingAmount, decimals);
-      const roundedOther = this.round(otherAmount, decimals);
+      const roundedOther = this.round(otherChargeAmount, decimals);
 
-      const grandTotalRaw = isInclusive
-        ? taxableAmountTotal + taxTotal + shippingAmount + otherAmount
-        : taxableAmountTotal + taxTotal + shippingAmount + otherAmount + shippingTax + otherTax;
+      let grandTotal = 0;
+      if (taxMode === 'inclusive') {
+        grandTotal = this.round(
+          postItemDiscountSubtotal - invoiceDiscountTotal + roundedShipping + roundedOther,
+          decimals
+        );
+      } else {
+        grandTotal = this.round(
+          roundedTaxable + totalTax + roundedShipping + roundedOther,
+          decimals
+        );
+      }
 
-      const grandTotal = this.round(grandTotalRaw, decimals);
+      // Pass 5: Payment status & Balance Due (never negative)
+      const rawPaid = this.safeNum(invoiceData.payment?.amountPaid, 0);
+      const amountPaid = this.round(rawPaid, decimals);
+      const balanceDue = this.round(Math.max(0, grandTotal - amountPaid), decimals);
 
-      const taxBreakdown = Array.from(taxBreakdownMap.values()).map((entry) => ({
-        ...entry,
-        taxableRounded: this.round(entry.taxable, decimals),
-        taxRounded: this.round(entry.tax, decimals)
+      let paymentStatus = 'Unpaid';
+      if (grandTotal <= 0 && amountPaid > 0) {
+        paymentStatus = 'Paid';
+      } else if (amountPaid > 0 && balanceDue <= 0) {
+        paymentStatus = 'Paid';
+      } else if (amountPaid > 0 && balanceDue > 0) {
+        paymentStatus = 'Partially Paid';
+      } else {
+        paymentStatus = 'Unpaid';
+      }
+
+      const taxBreakdown = Array.from(taxSummaryMap.values()).map((entry) => ({
+        category: entry.category,
+        rate: entry.rate,
+        taxableAmount: this.round(entry.taxableAmount, decimals),
+        taxAmount: this.round(entry.taxAmount, decimals)
       }));
 
       return {
         currency,
         decimals,
-        isInclusive,
-        items: computedItems,
-        grossSubtotal: roundedGross,
-        itemDiscounts: roundedItemDisc,
-        invoiceDiscount: roundedInvDisc,
+        taxMode,
+        items: computedItems.map((ci) => ({
+          ...ci,
+          lineGrossRounded: this.round(ci.lineGross, decimals),
+          itemDiscountRounded: this.round(ci.itemDiscountAmt, decimals),
+          taxableBaseRounded: this.round(ci.taxableBase, decimals),
+          taxAmountRounded: this.round(ci.taxAmount, decimals),
+          lineTotalRounded: this.round(ci.lineTotal, decimals)
+        })),
+        grossSubtotal: this.round(grossSubtotal, decimals),
+        itemDiscounts: this.round(totalItemDiscounts, decimals),
+        invoiceDiscount: this.round(invoiceDiscountTotal, decimals),
         taxableAmount: roundedTaxable,
-        taxTotal: combinedTax,
+        taxTotal: totalTax,
+        taxBreakdown,
+        shippingEnabled: Boolean(invoiceData.charges?.shipping?.enabled),
         shippingAmount: roundedShipping,
-        otherLabel,
-        otherAmount: roundedOther,
-        grandTotal,
-        taxBreakdown
+        otherChargeEnabled: Boolean(invoiceData.charges?.other?.enabled),
+        otherChargeLabel,
+        otherChargeAmount: roundedOther,
+        grandTotal: Math.max(0, grandTotal),
+        amountPaid,
+        balanceDue,
+        paymentStatus
       };
     }
   };
 
   /* ==========================================================================
-     4. COLOR & CONTRAST ENGINE (Canvas PNG Dominant Color Extraction)
+     5. DOCUMENT RENDERER (3 Distinct Templates + Strict Empty-Field Hiding)
      ========================================================================== */
-  const ColorEngine = {
-    hexToRgb(hex) {
-      const clean = (hex || '').replace('#', '').trim();
-      if (!/^[0-9a-fA-F]{6}$/.test(clean)) return { r: 37, g: 99, b: 235 };
-      return {
-        r: parseInt(clean.slice(0, 2), 16),
-        g: parseInt(clean.slice(2, 4), 16),
-        b: parseInt(clean.slice(4, 6), 16)
-      };
-    },
-
-    rgbToHex(r, g, b) {
-      const toHex = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
-      return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
-    },
-
-    getLuminance({ r, g, b }) {
-      const channel = (v) => {
-        const s = v / 255;
-        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-      };
-      return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
-    },
-
-    getContrastTokens(hexColor) {
-      const rgb = this.hexToRgb(hexColor);
-      const lum = this.getLuminance(rgb);
-      // Contrast against white (#FFFFFF, lum = 1)
-      const contrastWithWhite = (1.05) / (lum + 0.05);
-      // Choose white or dark slate text on top of solid accent backgrounds
-      const onAccentText = lum > 0.42 ? '#0F172A' : '#FFFFFF';
-      // Ensure readable accent text on white paper
-      let readableTextHex = hexColor;
-      if (contrastWithWhite < 3.1) {
-        // Darken proportionally for text legibility on white while keeping decorative accent intact
-        readableTextHex = this.rgbToHex(rgb.r * 0.48, rgb.g * 0.48, rgb.b * 0.48);
-      }
-      const softBg = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.09)`;
-      return {
-        accent: hexColor,
-        onAccentText,
-        readableText: readableTextHex,
-        softBg
-      };
-    },
-
-    extractDominantColor(dataUrl) {
-      return new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => {
-          try {
-            const canvas = document.createElement('canvas');
-            const maxDim = 96;
-            const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-            canvas.width = Math.max(1, Math.round(img.width * scale));
-            canvas.height = Math.max(1, Math.round(img.height * scale));
-            const ctx = canvas.getContext('2d', { willReadFrequently: true });
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-            const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            const buckets = new Map();
-
-            for (let i = 0; i < data.length; i += 4) {
-              const r = data[i];
-              const g = data[i + 1];
-              const b = data[i + 2];
-              const a = data[i + 3];
-
-              // Ignore fully or mostly transparent pixels
-              if (a < 90) continue;
-
-              // Skip near-pure white pixels so white backgrounds don't dominate
-              if (r > 242 && g > 242 && b > 242) continue;
-
-              // Quantize to 24-step buckets to cluster brand colors
-              const qr = Math.round(r / 24) * 24;
-              const qg = Math.round(g / 24) * 24;
-              const qb = Math.round(b / 24) * 24;
-              const key = `${qr},${qg},${qb}`;
-
-              // Favor saturated brand colors slightly over pure neutral grays
-              const maxC = Math.max(r, g, b);
-              const minC = Math.min(r, g, b);
-              const saturation = maxC === 0 ? 0 : (maxC - minC) / maxC;
-              const weight = (a / 255) * (1 + saturation * 1.8);
-
-              const entry = buckets.get(key) || { weight: 0, rSum: 0, gSum: 0, bSum: 0, count: 0 };
-              entry.weight += weight;
-              entry.rSum += r * weight;
-              entry.gSum += g * weight;
-              entry.bSum += b * weight;
-              entry.count += 1;
-              buckets.set(key, entry);
-            }
-
-            if (buckets.size === 0) {
-              resolve(DEFAULT_ACCENT);
-              return;
-            }
-
-            let best = null;
-            for (const entry of buckets.values()) {
-              if (!best || entry.weight > best.weight) {
-                best = entry;
-              }
-            }
-
-            const hex = this.rgbToHex(
-              best.rSum / best.weight,
-              best.gSum / best.weight,
-              best.bSum / best.weight
-            );
-            resolve(hex);
-          } catch (_) {
-            resolve(DEFAULT_ACCENT);
-          }
-        };
-        img.onerror = () => resolve(DEFAULT_ACCENT);
-        img.src = dataUrl;
-      });
-    }
-  };
-
-  /* ==========================================================================
-     5. SAFE DOM HELPER & MULTI-PAGE DOCUMENT RENDERER
-     ========================================================================== */
-  const DOM = {
-    el(tag, className, text) {
-      const node = document.createElement(tag);
-      if (className) node.className = className;
-      if (text !== undefined && text !== null) node.textContent = String(text);
-      return node;
-    },
-    hasText(val) {
-      return typeof val === 'string' && val.trim().length > 0;
-    },
-    formatAddressLines(obj) {
-      if (!obj) return [];
-      const lines = [];
-      if (this.hasText(obj.address)) lines.push(obj.address.trim());
-      const cityStateZip = [obj.city, obj.state, obj.postalCode]
-        .filter((v) => this.hasText(v))
-        .map((v) => v.trim())
-        .join(', ');
-      if (cityStateZip) lines.push(cityStateZip);
-      if (this.hasText(obj.country)) lines.push(obj.country.trim());
-      return lines;
-    }
-  };
 
   const DocumentRenderer = {
-    /**
-     * Renders an invoice across 1 or more true A4 pages (210mm x 297mm)
-     * Automatically overflows item rows onto subsequent pages with repeated headers
-     * and keeps Totals + Payment + Notes intact without clipping or blank pages.
-     */
-    renderMultiPage(container, invoiceData, calc) {
-      container.innerHTML = '';
-      const template = invoiceData.design?.template || 'classic';
-      const tokens = ColorEngine.getContrastTokens(invoiceData.design?.accentColor || DEFAULT_ACCENT);
-
-      const createPage = (pageNum, isFirst) => {
-        const page = DOM.el('article', `a4-page tpl-${template}`);
-        page.style.setProperty('--doc-accent', tokens.accent);
-        page.style.setProperty('--doc-accent-soft', tokens.softBg);
-        page.style.setProperty('--doc-accent-text', tokens.onAccentText);
-        page.style.setProperty('--doc-accent-readable', tokens.readableText);
-
-        const body = DOM.el('div', 'a4-page-body');
-        page.appendChild(body);
-
-        if (isFirst) {
-          if (template === 'modern') {
-            body.appendChild(DOM.el('div', 'modern-top-ribbon'));
-          }
-          body.appendChild(this.buildFirstPageHeader(invoiceData, template));
-        } else {
-          const cont = DOM.el('div', 'continuation-bar');
-          const left = DOM.el('strong', '', `${invoiceData.company.name || 'Invoice'} — ${invoiceData.invoice.number || ''}`);
-          const right = DOM.el('span', '', `Continuation • Page ${pageNum}`);
-          cont.append(left, right);
-          body.appendChild(cont);
-        }
-
-        const footer = this.buildFooter(invoiceData);
-        page.appendChild(footer);
-        container.appendChild(page);
-        return { page, body, footer };
-      };
-
-      let pageNum = 1;
-      let current = createPage(pageNum, true);
-
-      // Build Line Items Table
-      const createTableSkeleton = () => {
-        const table = DOM.el('table', 'inv-table');
-        const thead = DOM.el('thead');
-        const tr = DOM.el('tr');
-
-        const hasItemDisc = calc.items.some((i) => i.itemDiscountRounded > 0);
-        const hasItemTax = calc.items.some((i) => i.raw.tax?.enabled && i.raw.tax?.rate > 0);
-
-        tr.appendChild(DOM.el('th', '', '#'));
-        tr.appendChild(DOM.el('th', '', 'Item & Description'));
-        tr.appendChild(DOM.el('th', 'num', 'Qty'));
-        tr.appendChild(DOM.el('th', 'num', 'Rate'));
-        if (hasItemDisc) tr.appendChild(DOM.el('th', 'num', 'Discount'));
-        if (hasItemTax) tr.appendChild(DOM.el('th', 'num', 'Tax'));
-        tr.appendChild(DOM.el('th', 'num', 'Amount'));
-
-        thead.appendChild(tr);
-        const tbody = DOM.el('tbody');
-        table.append(thead, tbody);
-        return { table, tbody, hasItemDisc, hasItemTax };
-      };
-
-      let tblObj = createTableSkeleton();
-      current.body.appendChild(tblObj.table);
-
-      const isOverflowing = (pageEl) => {
-        // Check if scrollHeight exceeds fixed 297mm page height
-        return pageEl.scrollHeight > pageEl.clientHeight + 2;
-      };
-
-      calc.items.forEach((item, idx) => {
-        const row = this.buildItemRow(item, idx + 1, calc, tblObj.hasItemDisc, tblObj.hasItemTax);
-        tblObj.tbody.appendChild(row);
-
-        // If adding this row caused page overflow (and it's not the very first row on a page)
-        if (isOverflowing(current.page) && tblObj.tbody.children.length > 1) {
-          tblObj.tbody.removeChild(row);
-          pageNum += 1;
-          current = createPage(pageNum, false);
-          tblObj = createTableSkeleton();
-          tblObj.tbody.appendChild(row);
-          current.body.appendChild(tblObj.table);
-        }
-      });
-
-      // Append Bottom Summary (Totals + Payment + Notes/Terms)
-      const bottomSection = this.buildBottomSummary(invoiceData, calc);
-      current.body.appendChild(bottomSection);
-
-      if (isOverflowing(current.page)) {
-        current.body.removeChild(bottomSection);
-        pageNum += 1;
-        current = createPage(pageNum, false);
-        current.body.appendChild(bottomSection);
-      }
-
-      // Apply multi-page numbering only when total pages > 1
-      const allPages = container.querySelectorAll('.a4-page');
-      const totalPages = allPages.length;
-      allPages.forEach((pg, i) => {
-        const numSlot = pg.querySelector('.page-number-slot');
-        if (numSlot) {
-          numSlot.textContent = totalPages > 1 ? `Page ${i + 1} of ${totalPages}` : '';
-        }
-      });
+    hasAnyDiscount(calc) {
+      return calc.itemDiscounts > 0;
     },
 
-    buildCompanyBlock(company, includeName = true) {
-      const wrap = DOM.el('div', 'company-info-block');
-      if (includeName && DOM.hasText(company.name)) {
-        wrap.appendChild(DOM.el('div', 'company-name-main', company.name.trim()));
+    hasAnyTax(calc) {
+      return calc.items.some((i) => i.raw.tax?.enabled && CalculationEngine.safeNum(i.raw.tax?.rate, 0) > 0);
+    },
+
+    formatAddressLines(party) {
+      const lines = [];
+      if (DOM.hasText(party.address)) lines.push(party.address.trim());
+      const cityLine = [party.city, party.state, party.postalCode]
+        .filter((s) => DOM.hasText(s))
+        .map((s) => s.trim())
+        .join(', ');
+      if (cityLine) lines.push(cityLine);
+      if (DOM.hasText(party.country)) lines.push(party.country.trim());
+      return lines;
+    },
+
+    buildCompanyBlock(company, palette, options = {}) {
+      const wrap = DOM.el('div', 'doc-company-block');
+
+      if (DOM.hasText(company.logo) && !options.hideLogo) {
+        const logoBox = DOM.el('div', 'doc-logo-wrap');
+        const img = document.createElement('img');
+        img.src = company.logo;
+        img.alt = company.name || 'Company Logo';
+        img.className = 'doc-logo-img';
+        logoBox.appendChild(img);
+        wrap.appendChild(logoBox);
       }
-      DOM.formatAddressLines(company).forEach((line) => {
-        wrap.appendChild(DOM.el('div', '', line));
+
+      if (DOM.hasText(company.name)) {
+        const nameEl = DOM.el('div', 'doc-company-name', company.name.trim());
+        if (options.colorName) nameEl.style.color = palette.accentText;
+        wrap.appendChild(nameEl);
+      }
+
+      const details = DOM.el('div', 'doc-party-lines');
+      this.formatAddressLines(company).forEach((line) => {
+        details.appendChild(DOM.el('div', '', line));
       });
+
       const contacts = [];
       if (DOM.hasText(company.phone)) contacts.push(`Tel: ${company.phone.trim()}`);
       if (DOM.hasText(company.email)) contacts.push(company.email.trim());
-      if (contacts.length) wrap.appendChild(DOM.el('div', '', contacts.join(' • ')));
+      if (contacts.length > 0) details.appendChild(DOM.el('div', '', contacts.join(' • ')));
 
-      if (DOM.hasText(company.website)) wrap.appendChild(DOM.el('div', '', company.website.trim()));
-      if (DOM.hasText(company.taxNumber)) wrap.appendChild(DOM.el('div', '', `Tax / GSTIN: ${company.taxNumber.trim()}`));
-      if (DOM.hasText(company.registrationNumber)) wrap.appendChild(DOM.el('div', '', `Reg. No: ${company.registrationNumber.trim()}`));
-      if (DOM.hasText(company.extra)) wrap.appendChild(DOM.el('div', '', company.extra.trim()));
+      if (DOM.hasText(company.website)) details.appendChild(DOM.el('div', '', company.website.trim()));
+      if (DOM.hasText(company.taxNumber)) details.appendChild(DOM.el('div', '', `Tax ID / GSTIN: ${company.taxNumber.trim()}`));
+      if (DOM.hasText(company.registrationNumber)) details.appendChild(DOM.el('div', '', `Reg. No: ${company.registrationNumber.trim()}`));
+      if (DOM.hasText(company.extra)) details.appendChild(DOM.el('div', '', company.extra.trim()));
+
+      if (details.childNodes.length > 0) wrap.appendChild(details);
       return wrap;
     },
 
-    buildClientBlock(client) {
-      const wrap = DOM.el('div', 'client-info-block');
-      if (DOM.hasText(client.name)) {
-        wrap.appendChild(DOM.el('strong', '', client.name.trim()));
-      }
+    buildClientBlock(client, palette, labelText = 'Bill To') {
+      const hasClientData = [
+        client.name, client.company, client.address, client.city,
+        client.state, client.postalCode, client.country,
+        client.phone, client.email, client.taxNumber, client.extra
+      ].some((v) => DOM.hasText(v));
+
+      if (!hasClientData) return null;
+
+      const wrap = DOM.el('div', 'doc-client-block');
+      const label = DOM.el('div', 'doc-section-label', labelText);
+      label.style.color = palette.accentText;
+      wrap.appendChild(label);
+
       if (DOM.hasText(client.company)) {
-        const compEl = DOM.el('div', '', client.company.trim());
-        if (!DOM.hasText(client.name)) compEl.style.fontWeight = '700';
-        wrap.appendChild(compEl);
+        wrap.appendChild(DOM.el('div', 'doc-client-primary', client.company.trim()));
       }
-      DOM.formatAddressLines(client).forEach((line) => {
-        wrap.appendChild(DOM.el('div', '', line));
-      });
-      const contacts = [];
-      if (DOM.hasText(client.phone)) contacts.push(client.phone.trim());
-      if (DOM.hasText(client.email)) contacts.push(client.email.trim());
-      if (contacts.length) wrap.appendChild(DOM.el('div', '', contacts.join(' • ')));
+      if (DOM.hasText(client.name)) {
+        const cls = DOM.hasText(client.company) ? 'doc-client-secondary' : 'doc-client-primary';
+        wrap.appendChild(DOM.el('div', cls, client.name.trim()));
+      }
 
-      if (DOM.hasText(client.taxNumber)) wrap.appendChild(DOM.el('div', '', `Tax / GSTIN: ${client.taxNumber.trim()}`));
-      if (DOM.hasText(client.extra)) wrap.appendChild(DOM.el('div', '', client.extra.trim()));
+      const details = DOM.el('div', 'doc-party-lines');
+      this.formatAddressLines(client).forEach((line) => {
+        details.appendChild(DOM.el('div', '', line));
+      });
+      if (DOM.hasText(client.phone)) details.appendChild(DOM.el('div', '', `Tel: ${client.phone.trim()}`));
+      if (DOM.hasText(client.email)) details.appendChild(DOM.el('div', '', client.email.trim()));
+      if (DOM.hasText(client.taxNumber)) details.appendChild(DOM.el('div', '', `Tax ID / GSTIN: ${client.taxNumber.trim()}`));
+      if (DOM.hasText(client.extra)) details.appendChild(DOM.el('div', '', client.extra.trim()));
+
+      if (details.childNodes.length > 0) wrap.appendChild(details);
       return wrap;
     },
 
-    hasAnyClientData(client) {
-      if (!client) return false;
-      return ['name', 'company', 'address', 'city', 'state', 'postalCode', 'country', 'phone', 'email', 'taxNumber', 'extra']
-        .some((k) => DOM.hasText(client[k]));
-    },
-
-    getMetaEntries(inv) {
+    getMetadataEntries(inv, calc = null) {
       const entries = [];
       if (DOM.hasText(inv.number)) entries.push(['Invoice #', inv.number.trim()]);
-      if (DOM.hasText(inv.issueDate)) entries.push(['Issue Date', inv.issueDate.trim()]);
-      if (DOM.hasText(inv.dueDate)) entries.push(['Due Date', inv.dueDate.trim()]);
+      if (DOM.hasText(inv.issueDate)) entries.push(['Issue Date', DOM.formatDate(inv.issueDate)]);
+      if (DOM.hasText(inv.dueDate)) entries.push(['Due Date', DOM.formatDate(inv.dueDate)]);
       if (DOM.hasText(inv.purchaseOrder)) entries.push(['PO Number', inv.purchaseOrder.trim()]);
       if (DOM.hasText(inv.reference)) entries.push(['Reference', inv.reference.trim()]);
-      if (DOM.hasText(inv.deliveryDate)) entries.push(['Delivery Date', inv.deliveryDate.trim()]);
+      if (DOM.hasText(inv.deliveryDate)) entries.push(['Delivery Date', DOM.formatDate(inv.deliveryDate)]);
+      if (calc && calc.amountPaid > 0) {
+        entries.push(['Status', calc.paymentStatus]);
+      }
       return entries;
     },
 
-    buildFirstPageHeader(data, template) {
-      const { company, client, invoice } = data;
-      const docHeadingText = DOM.hasText(invoice.type) ? invoice.type.trim() : 'INVOICE';
-      const metaEntries = this.getMetaEntries(invoice);
-      const hasClient = this.hasAnyClientData(client);
+    buildItemsTable(data, calc, palette, styleMode = 'classic') {
+      const showDisc = this.hasAnyDiscount(calc);
+      const showTax = this.hasAnyTax(calc);
+      const fmt = (v) => CalculationEngine.formatCurrency(v, calc.currency);
 
-      if (template === 'classic') {
-        const frag = document.createDocumentFragment();
-        const header = DOM.el('div', 'classic-header');
+      const table = DOM.el('table', `doc-items-table table-${styleMode}`);
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
 
-        const left = DOM.el('div');
-        if (company.logo) {
-          const img = DOM.el('img', 'doc-logo');
-          img.src = company.logo;
-          img.alt = company.name || 'Company Logo';
-          left.appendChild(img);
-        }
-        left.appendChild(this.buildCompanyBlock(company, true));
-
-        const right = DOM.el('div');
-        right.appendChild(DOM.el('h2', 'doc-type-heading', docHeadingText));
-        if (metaEntries.length) {
-          const mTable = DOM.el('table', 'meta-table');
-          metaEntries.forEach(([k, v]) => {
-            const tr = DOM.el('tr');
-            tr.append(DOM.el('td', '', k), DOM.el('td', '', v));
-            mTable.appendChild(tr);
-          });
-          right.appendChild(mTable);
-        }
-        header.append(left, right);
-        frag.appendChild(header);
-
-        if (hasClient) {
-          const billBox = DOM.el('div', 'bill-to-box');
-          billBox.appendChild(DOM.el('div', 'bill-to-banner', 'Bill To'));
-          const content = DOM.el('div', 'bill-to-content');
-          content.appendChild(this.buildClientBlock(client));
-          billBox.appendChild(content);
-          frag.appendChild(billBox);
-        }
-        return frag;
+      if (styleMode === 'classic') {
+        headRow.style.backgroundColor = palette.accent;
+        headRow.style.color = palette.onAccentText;
+      } else if (styleMode === 'modern') {
+        headRow.style.backgroundColor = palette.softBg;
+        headRow.style.color = palette.accentText;
+      } else {
+        headRow.style.borderBottom = `1.5px solid ${palette.accent}`;
+        headRow.style.color = palette.accentText;
       }
 
-      if (template === 'modern') {
-        const frag = document.createDocumentFragment();
-        const header = DOM.el('div', 'modern-header');
+      const addTh = (text, align = 'left') => {
+        const th = DOM.el('th', align === 'right' ? 'num-col' : '', text);
+        th.style.textAlign = align;
+        headRow.appendChild(th);
+      };
 
-        const left = DOM.el('div');
-        left.appendChild(DOM.el('h2', 'doc-type-heading', docHeadingText));
-        if (DOM.hasText(invoice.number)) {
-          left.appendChild(DOM.el('div', 'modern-inv-badge', `# ${invoice.number.trim()}`));
+      addTh('#', 'left');
+      addTh('Item & Description', 'left');
+      addTh('Qty', 'right');
+      addTh('Rate', 'right');
+      if (showDisc) addTh('Discount', 'right');
+      if (showTax) addTh('Tax', 'right');
+      addTh('Amount', 'right');
+
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      calc.items.forEach((ci, idx) => {
+        const tr = document.createElement('tr');
+
+        const tdIdx = DOM.el('td', 'idx-col', String(idx + 1));
+        tr.appendChild(tdIdx);
+
+        const tdDesc = DOM.el('td', 'desc-col');
+        const itemTitle = DOM.hasText(ci.raw.name) ? ci.raw.name.trim() : `Item ${idx + 1}`;
+        tdDesc.appendChild(DOM.el('div', 'item-title-cell', itemTitle));
+        if (DOM.hasText(ci.raw.description)) {
+          tdDesc.appendChild(DOM.el('div', 'item-desc-cell', ci.raw.description.trim()));
+        }
+        tr.appendChild(tdDesc);
+
+        const qtyText = DOM.hasText(ci.raw.unit) ? `${ci.qty} ${ci.raw.unit.trim()}` : String(ci.qty);
+        tr.appendChild(DOM.el('td', 'num-col', qtyText));
+        tr.appendChild(DOM.el('td', 'num-col', fmt(ci.price)));
+
+        if (showDisc) {
+          let discStr = '—';
+          if (ci.itemDiscountRounded > 0) {
+            discStr = ci.raw.discount?.type === 'percentage'
+              ? `${CalculationEngine.safeNum(ci.raw.discount.value, 0)}% (-${fmt(ci.itemDiscountRounded)})`
+              : `-${fmt(ci.itemDiscountRounded)}`;
+          }
+          tr.appendChild(DOM.el('td', 'num-col', discStr));
         }
 
-        const right = DOM.el('div');
-        right.style.textAlign = 'right';
-        if (company.logo) {
-          const img = DOM.el('img', 'doc-logo');
-          img.style.marginLeft = 'auto';
-          img.src = company.logo;
-          img.alt = company.name || 'Company Logo';
-          right.appendChild(img);
+        if (showTax) {
+          let taxStr = '—';
+          if (ci.raw.tax?.enabled && CalculationEngine.safeNum(ci.raw.tax?.rate, 0) > 0) {
+            const cat = DOM.hasText(ci.raw.tax.category) ? `${ci.raw.tax.category.trim()} ` : '';
+            taxStr = `${cat}${ci.raw.tax.rate}%`;
+          }
+          tr.appendChild(DOM.el('td', 'num-col', taxStr));
         }
-        header.append(left, right);
-        frag.appendChild(header);
 
-        const parties = DOM.el('div', 'modern-parties');
-        const fromCard = DOM.el('div', 'party-card');
-        fromCard.appendChild(DOM.el('div', 'doc-section-title', 'From'));
-        fromCard.appendChild(this.buildCompanyBlock(company, true));
-        parties.appendChild(fromCard);
+        tr.appendChild(DOM.el('td', 'num-col amt-col', fmt(ci.lineTotalRounded)));
+        tbody.appendChild(tr);
+      });
 
-        if (hasClient) {
-          const toCard = DOM.el('div', 'party-card');
-          toCard.appendChild(DOM.el('div', 'doc-section-title', 'Billed To'));
-          toCard.appendChild(this.buildClientBlock(client));
-          parties.appendChild(toCard);
-        }
-        frag.appendChild(parties);
-
-        const nonNumMeta = metaEntries.filter(([k]) => k !== 'Invoice #');
-        if (nonNumMeta.length) {
-          const strip = DOM.el('div', 'modern-meta-strip');
-          nonNumMeta.forEach(([k, v]) => {
-            const item = DOM.el('div');
-            item.append(DOM.el('span', 'payment-k', `${k}: `), DOM.el('strong', '', v));
-            strip.appendChild(item);
-          });
-          frag.appendChild(strip);
-        }
-        return frag;
-      }
-
-      // MINIMAL TEMPLATE
-      const frag = document.createDocumentFragment();
-      const header = DOM.el('div', 'minimal-header');
-      const left = DOM.el('div');
-      if (company.logo) {
-        const img = DOM.el('img', 'doc-logo');
-        img.src = company.logo;
-        img.alt = company.name || 'Company Logo';
-        left.appendChild(img);
-      } else if (DOM.hasText(company.name)) {
-        left.appendChild(DOM.el('strong', '', company.name.trim()));
-      }
-      header.append(left, DOM.el('h2', 'doc-type-heading', docHeadingText));
-      frag.appendChild(header);
-
-      const grid = DOM.el('div', 'minimal-sub-grid');
-      const colFrom = DOM.el('div');
-      colFrom.appendChild(DOM.el('div', 'doc-section-title', 'Issued By'));
-      colFrom.appendChild(this.buildCompanyBlock(company, true));
-      grid.appendChild(colFrom);
-
-      const colTo = DOM.el('div');
-      if (hasClient) {
-        colTo.appendChild(DOM.el('div', 'doc-section-title', 'Billed To'));
-        colTo.appendChild(this.buildClientBlock(client));
-      }
-      grid.appendChild(colTo);
-
-      const colMeta = DOM.el('div');
-      if (metaEntries.length) {
-        colMeta.appendChild(DOM.el('div', 'doc-section-title', 'Details'));
-        metaEntries.forEach(([k, v]) => {
-          const line = DOM.el('div');
-          line.append(DOM.el('span', 'payment-k', `${k}: `), DOM.el('span', 'payment-v', v));
-          colMeta.appendChild(line);
-        });
-      }
-      grid.appendChild(colMeta);
-
-      frag.appendChild(grid);
-      return frag;
+      table.appendChild(tbody);
+      return table;
     },
 
-    buildItemRow(item, index, calc, showDisc, showTax) {
-      const tr = DOM.el('tr');
-      tr.appendChild(DOM.el('td', '', String(index)));
+    buildTotalsSection(data, calc, palette, styleMode = 'classic') {
+      const fmt = (v) => CalculationEngine.formatCurrency(v, calc.currency);
+      const wrap = DOM.el('div', `doc-totals-box totals-${styleMode}`);
 
-      const descTd = DOM.el('td');
-      const title = DOM.hasText(item.raw.name) ? item.raw.name.trim() : 'Untitled Item';
-      descTd.appendChild(DOM.el('div', 'item-title-cell', title));
-      if (DOM.hasText(item.raw.description)) {
-        descTd.appendChild(DOM.el('div', 'item-desc-cell', item.raw.description.trim()));
-      }
-      tr.appendChild(descTd);
-
-      const qtyText = DOM.hasText(item.raw.unit)
-        ? `${item.qty} ${item.raw.unit.trim()}`
-        : String(item.qty);
-      tr.appendChild(DOM.el('td', 'num', qtyText));
-      tr.appendChild(DOM.el('td', 'num', CalculationEngine.formatCurrency(item.price, calc.currency)));
-
-      if (showDisc) {
-        const discStr = item.itemDiscountRounded > 0
-          ? `-${CalculationEngine.formatCurrency(item.itemDiscountRounded, calc.currency)}`
-          : '—';
-        tr.appendChild(DOM.el('td', 'num', discStr));
-      }
-
-      if (showTax) {
-        const rate = item.raw.tax?.enabled ? CalculationEngine.safeNum(item.raw.tax?.rate, 0) : 0;
-        const taxStr = rate > 0
-          ? `${rate}% (${CalculationEngine.formatCurrency(item.taxAmountRounded, calc.currency)})`
-          : '—';
-        tr.appendChild(DOM.el('td', 'num', taxStr));
-      }
-
-      tr.appendChild(DOM.el('td', 'num', CalculationEngine.formatCurrency(item.lineTotalRounded, calc.currency)));
-      return tr;
-    },
-
-    buildBottomSummary(data, calc) {
-      const grid = DOM.el('div', 'inv-bottom-grid');
-
-      // Left column: Payment Information, Notes, Terms
-      const leftCol = DOM.el('div');
-
-      const payEntries = [];
-      const p = data.payment || {};
-      if (DOM.hasText(p.method)) payEntries.push(['Method', p.method.trim()]);
-      if (DOM.hasText(p.bankName)) payEntries.push(['Bank', p.bankName.trim()]);
-      if (DOM.hasText(p.accountHolder)) payEntries.push(['Account Name', p.accountHolder.trim()]);
-      if (DOM.hasText(p.accountNumber)) payEntries.push(['Account No.', p.accountNumber.trim()]);
-      if (DOM.hasText(p.ifsc)) payEntries.push(['IFSC / Routing', p.ifsc.trim()]);
-      if (DOM.hasText(p.swift)) payEntries.push(['SWIFT / BIC', p.swift.trim()]);
-      if (DOM.hasText(p.upi)) payEntries.push(['UPI / ID', p.upi.trim()]);
-
-      if (payEntries.length > 0 || DOM.hasText(p.instructions)) {
-        const payBlock = DOM.el('div', 'doc-section-block');
-        payBlock.appendChild(DOM.el('div', 'doc-section-title', 'Payment Details'));
-        if (payEntries.length > 0) {
-          const kv = DOM.el('div', 'payment-kv-grid');
-          payEntries.forEach(([k, v]) => {
-            kv.append(DOM.el('span', 'payment-k', `${k}:`), DOM.el('span', 'payment-v', v));
-          });
-          payBlock.appendChild(kv);
-        }
-        if (DOM.hasText(p.instructions)) {
-          const instr = DOM.el('div', 'multiline-text', p.instructions.trim());
-          instr.style.marginTop = '4px';
-          payBlock.appendChild(instr);
-        }
-        leftCol.appendChild(payBlock);
-      }
-
-      if (DOM.hasText(data.notes)) {
-        const notesBlock = DOM.el('div', 'doc-section-block');
-        notesBlock.appendChild(DOM.el('div', 'doc-section-title', 'Notes'));
-        notesBlock.appendChild(DOM.el('div', 'multiline-text', data.notes.trim()));
-        leftCol.appendChild(notesBlock);
-      }
-
-      if (DOM.hasText(data.terms)) {
-        const termsBlock = DOM.el('div', 'doc-section-block');
-        termsBlock.appendChild(DOM.el('div', 'doc-section-title', 'Terms & Conditions'));
-        termsBlock.appendChild(DOM.el('div', 'multiline-text', data.terms.trim()));
-        leftCol.appendChild(termsBlock);
-      }
-
-      // Right column: Financial Totals Box
-      const rightCol = DOM.el('div', 'totals-box');
-      const fmt = (n) => CalculationEngine.formatCurrency(n, calc.currency);
-
-      const addTotalRow = (label, value, extraClass = '') => {
+      const addTotalRow = (label, valueText, extraClass = '') => {
         const row = DOM.el('div', `total-row ${extraClass}`.trim());
-        row.append(DOM.el('span', '', label), DOM.el('span', '', value));
-        rightCol.appendChild(row);
+        row.appendChild(DOM.el('span', 'total-label', label));
+        row.appendChild(DOM.el('span', 'total-val', valueText));
+        wrap.appendChild(row);
+        return row;
       };
 
       addTotalRow('Subtotal', fmt(calc.grossSubtotal));
@@ -1031,142 +933,543 @@
           : 'Invoice Discount';
         addTotalRow(discLabel, `-${fmt(calc.invoiceDiscount)}`);
       }
+      if (calc.itemDiscounts > 0 || calc.invoiceDiscount > 0) {
+        const afterDiscSubtotal = CalculationEngine.round(
+          Math.max(0, calc.grossSubtotal - calc.itemDiscounts - calc.invoiceDiscount),
+          calc.decimals
+        );
+        addTotalRow('Subtotal After Discount', fmt(afterDiscSubtotal));
+      }
 
       if (calc.taxTotal > 0) {
-        const taxHeaderLabel = calc.isInclusive ? 'Included Tax' : 'Tax Total';
-        addTotalRow(taxHeaderLabel, fmt(calc.taxTotal));
-
         if (data.taxSettings?.taxSummaryEnabled && calc.taxBreakdown.length > 0) {
           calc.taxBreakdown.forEach((tb) => {
-            const name = tb.label ? `${tb.category} (${tb.label})` : tb.category;
-            addTotalRow(`${name} @ ${tb.rate}%`, fmt(tb.taxRounded), 'sub-tax');
+            const lbl = `${tb.category} (${tb.rate}%${calc.taxMode === 'inclusive' ? ' incl.' : ''})`;
+            addTotalRow(lbl, fmt(tb.taxAmount), 'tax-sub-row');
           });
+        } else {
+          addTotalRow(
+            calc.taxMode === 'inclusive' ? 'Included Tax' : 'Total Tax',
+            fmt(calc.taxTotal)
+          );
         }
       }
 
-      if (data.charges?.shipping?.enabled && calc.shippingAmount > 0) {
+      if (calc.shippingEnabled && calc.shippingAmount > 0) {
         addTotalRow('Shipping', fmt(calc.shippingAmount));
       }
-
-      if (data.charges?.other?.enabled && calc.otherAmount > 0) {
-        addTotalRow(calc.otherLabel, fmt(calc.otherAmount));
+      if (calc.otherChargeEnabled && calc.otherChargeAmount > 0) {
+        addTotalRow(calc.otherChargeLabel, fmt(calc.otherChargeAmount));
       }
 
-      addTotalRow('Total Due', fmt(calc.grandTotal), 'grand-total');
+      // Grand Total Row
+      const grandRow = addTotalRow('Total', fmt(calc.grandTotal), 'grand-total-row');
+      if (styleMode === 'classic') {
+        grandRow.style.backgroundColor = palette.accent;
+        grandRow.style.color = palette.onAccentText;
+      } else if (styleMode === 'modern') {
+        grandRow.style.backgroundColor = palette.softBg;
+        grandRow.style.color = palette.accentText;
+        grandRow.style.borderLeft = `3.5px solid ${palette.accent}`;
+      } else {
+        grandRow.style.borderTop = `1.5px solid ${palette.accent}`;
+        grandRow.style.color = palette.accentText;
+      }
 
-      grid.append(leftCol, rightCol);
-      return grid;
+      // Amount Paid & Balance Due
+      if (calc.amountPaid > 0) {
+        addTotalRow('Amount Paid', `-${fmt(calc.amountPaid)}`, 'paid-row');
+        const dueRow = addTotalRow('Balance Due', fmt(calc.balanceDue), 'balance-due-row');
+        dueRow.style.color = calc.balanceDue === 0 ? '#15803D' : palette.accentText;
+      } else {
+        const dueRow = addTotalRow('Amount Due', fmt(calc.balanceDue), 'balance-due-row');
+        dueRow.style.color = palette.accentText;
+      }
+
+      return wrap;
     },
 
-    buildFooter(data) {
-      const footer = DOM.el('footer', 'a4-page-footer');
-      const customText = DOM.hasText(data.footerText) ? data.footerText.trim() : '';
-      footer.appendChild(DOM.el('span', '', customText));
-      footer.appendChild(DOM.el('span', 'page-number-slot', ''));
+    buildPaymentAndNotesBlock(data, calc, palette) {
+      const container = DOM.el('div', 'doc-bottom-details');
+      const p = data.payment || {};
+      const method = DOM.hasText(p.method) ? p.method.trim() : '';
+      const resolvedMethod = method === 'Other' && DOM.hasText(p.customMethod)
+        ? p.customMethod.trim()
+        : method;
+
+      const payEntries = [];
+      if (resolvedMethod) payEntries.push(['Payment Method', resolvedMethod]);
+      if (calc && calc.amountPaid > 0) {
+        payEntries.push(['Payment Status', calc.paymentStatus]);
+      }
+
+      // Method-aware prioritization while displaying any non-empty fields
+      const showBankFields = !method || method === 'Bank Transfer' || method === 'Other';
+      const showUpiField = !method || method === 'UPI' || method === 'Other';
+
+      if (showBankFields) {
+        if (DOM.hasText(p.bankName)) payEntries.push(['Bank Name', p.bankName.trim()]);
+        if (DOM.hasText(p.accountHolder)) payEntries.push(['Account Holder', p.accountHolder.trim()]);
+        if (DOM.hasText(p.accountNumber)) payEntries.push(['Account No.', p.accountNumber.trim()]);
+        if (DOM.hasText(p.ifsc)) payEntries.push(['IFSC / Routing', p.ifsc.trim()]);
+        if (DOM.hasText(p.swift)) payEntries.push(['SWIFT / BIC', p.swift.trim()]);
+      }
+      if (showUpiField && DOM.hasText(p.upi)) {
+        payEntries.push(['UPI ID', p.upi.trim()]);
+      }
+      if (DOM.hasText(p.reference)) {
+        const refLabel = method === 'Cheque'
+          ? 'Cheque No.'
+          : method === 'PayPal'
+            ? 'PayPal ID'
+            : 'Transaction Ref';
+        payEntries.push([refLabel, p.reference.trim()]);
+      }
+
+      const hasPaymentBlock = payEntries.length > 0 || DOM.hasText(p.instructions);
+      if (hasPaymentBlock) {
+        const payBox = DOM.el('div', 'doc-info-section');
+        const heading = DOM.el('div', 'doc-section-label', 'Payment Information');
+        heading.style.color = palette.accentText;
+        payBox.appendChild(heading);
+
+        if (payEntries.length > 0) {
+          const grid = DOM.el('div', 'doc-payment-grid');
+          payEntries.forEach(([k, v]) => {
+            const row = DOM.el('div', 'payment-item');
+            row.appendChild(DOM.el('span', 'payment-k', `${k}: `));
+            row.appendChild(DOM.el('span', 'payment-v', v));
+            grid.appendChild(row);
+          });
+          payBox.appendChild(grid);
+        }
+
+        if (DOM.hasText(p.instructions)) {
+          payBox.appendChild(DOM.el('div', 'doc-body-text multiline-text mt-1', p.instructions.trim()));
+        }
+        container.appendChild(payBox);
+      }
+
+      if (DOM.hasText(data.notes)) {
+        const notesBox = DOM.el('div', 'doc-info-section');
+        const heading = DOM.el('div', 'doc-section-label', 'Notes');
+        heading.style.color = palette.accentText;
+        notesBox.appendChild(heading);
+        notesBox.appendChild(DOM.el('div', 'doc-body-text multiline-text', data.notes.trim()));
+        container.appendChild(notesBox);
+      }
+
+      if (DOM.hasText(data.terms)) {
+        const termsBox = DOM.el('div', 'doc-info-section');
+        const heading = DOM.el('div', 'doc-section-label', 'Terms & Conditions');
+        heading.style.color = palette.accentText;
+        termsBox.appendChild(heading);
+        termsBox.appendChild(DOM.el('div', 'doc-body-text multiline-text', data.terms.trim()));
+        container.appendChild(termsBox);
+      }
+
+      return container.childNodes.length > 0 ? container : null;
+    },
+
+    buildFooter(data, pageNum = 1, totalPages = 1) {
+      const hasCustomFooter = DOM.hasText(data.footerText);
+      const showPageNumbers = totalPages > 1;
+      if (!hasCustomFooter && !showPageNumbers) return null;
+
+      const footer = DOM.el('div', 'doc-footer');
+      footer.appendChild(DOM.el('span', 'doc-footer-note', hasCustomFooter ? data.footerText.trim() : ''));
+      if (showPageNumbers) {
+        footer.appendChild(DOM.el('span', 'doc-page-num', `Page ${pageNum} of ${totalPages}`));
+      }
       return footer;
+    },
+
+    /**
+     * Renders a single full invoice flow (used for live preview & print)
+     */
+    renderFullDocument(data, calc) {
+      const tpl = ['classic', 'modern', 'minimal'].includes(data.design?.template)
+        ? data.design.template
+        : 'classic';
+      const palette = ColorEngine.getPalette(data.design?.accentColor);
+      const docTitle = DOM.hasText(data.invoice?.type) ? data.invoice.type.trim() : 'INVOICE';
+
+      const sheet = DOM.el('article', `a4-sheet template-${tpl}`);
+      sheet.style.setProperty('--doc-accent', palette.accent);
+      sheet.style.setProperty('--doc-accent-text', palette.accentText);
+      sheet.style.setProperty('--doc-on-accent', palette.onAccentText);
+      sheet.style.setProperty('--doc-soft-bg', palette.softBg);
+      sheet.style.setProperty('--doc-border-tint', palette.borderTint);
+
+      if (tpl === 'modern') {
+        const topBand = DOM.el('div', 'modern-top-accent-bar');
+        topBand.style.backgroundColor = palette.accent;
+        sheet.appendChild(topBand);
+      }
+
+      // Header Section
+      const header = DOM.el('header', `doc-header header-${tpl}`);
+      const companyBlock = this.buildCompanyBlock(data.company, palette, { colorName: tpl === 'classic' });
+
+      const titleMetaCol = DOM.el('div', 'doc-title-meta-col');
+      const titleEl = DOM.el('div', 'doc-main-title', docTitle);
+      if (tpl !== 'minimal') titleEl.style.color = palette.accentText;
+      titleMetaCol.appendChild(titleEl);
+
+      const metaEntries = this.getMetadataEntries(data.invoice, calc);
+      if (metaEntries.length > 0) {
+        const metaTable = DOM.el('div', 'doc-meta-list');
+        metaEntries.forEach(([k, v]) => {
+          const row = DOM.el('div', 'doc-meta-row');
+          row.appendChild(DOM.el('span', 'meta-k', k));
+          row.appendChild(DOM.el('span', 'meta-v', v));
+          metaTable.appendChild(row);
+        });
+        titleMetaCol.appendChild(metaTable);
+      }
+
+      header.append(companyBlock, titleMetaCol);
+      sheet.appendChild(header);
+
+      if (tpl === 'minimal') {
+        const hr = DOM.el('div', 'minimal-divider');
+        hr.style.backgroundColor = palette.borderTint;
+        sheet.appendChild(hr);
+      }
+
+      // Client Section
+      const clientBlock = this.buildClientBlock(data.client, palette, 'Bill To');
+      if (clientBlock) {
+        const partyBand = DOM.el('section', `doc-party-band band-${tpl}`);
+        if (tpl === 'modern') {
+          partyBand.style.backgroundColor = palette.softBg;
+          partyBand.style.borderLeft = `3px solid ${palette.accent}`;
+        }
+        partyBand.appendChild(clientBlock);
+        sheet.appendChild(partyBand);
+      }
+
+      // Items Table
+      const itemsWrap = DOM.el('section', 'doc-items-section');
+      itemsWrap.appendChild(this.buildItemsTable(data, calc, palette, tpl));
+      sheet.appendChild(itemsWrap);
+
+      // Lower Section: Bottom Details (Left) + Totals (Right)
+      const summarySplit = DOM.el('section', 'doc-summary-split');
+      const leftCol = this.buildPaymentAndNotesBlock(data, calc, palette) || DOM.el('div', 'doc-bottom-empty');
+      const rightCol = this.buildTotalsSection(data, calc, palette, tpl);
+      summarySplit.append(leftCol, rightCol);
+      sheet.appendChild(summarySplit);
+
+      // Footer
+      const footer = this.buildFooter(data, 1, 1);
+      if (footer) sheet.appendChild(footer);
+
+      return sheet;
+    },
+
+    /**
+     * Explicit Multi-Page A4 Paginator for Export (PDF & JPG).
+     * Measures real rendered DOM heights at exact 794x1123 px (A4 @ 96 DPI)
+     * so rows, totals, and notes never clip or split awkwardly across pages.
+     */
+    renderPaginatedExportSheets(data, calc, sandboxEl) {
+      sandboxEl.innerHTML = '';
+      const tpl = ['classic', 'modern', 'minimal'].includes(data.design?.template)
+        ? data.design.template
+        : 'classic';
+      const palette = ColorEngine.getPalette(data.design?.accentColor);
+      const docTitle = DOM.hasText(data.invoice?.type) ? data.invoice.type.trim() : 'INVOICE';
+
+      const PAGE_HEIGHT_PX = 1122; // 297mm @ 96dpi
+      const RESERVED_FOOTER_PX = 42;
+
+      const createSheetFrame = (isFirstPage) => {
+        const sheet = DOM.el('article', `a4-sheet export-sheet template-${tpl}`);
+        sheet.style.setProperty('--doc-accent', palette.accent);
+        sheet.style.setProperty('--doc-accent-text', palette.accentText);
+        sheet.style.setProperty('--doc-on-accent', palette.onAccentText);
+        sheet.style.setProperty('--doc-soft-bg', palette.softBg);
+        sheet.style.setProperty('--doc-border-tint', palette.borderTint);
+
+        if (tpl === 'modern') {
+          const topBand = DOM.el('div', 'modern-top-accent-bar');
+          topBand.style.backgroundColor = palette.accent;
+          sheet.appendChild(topBand);
+        }
+
+        if (isFirstPage) {
+          const header = DOM.el('header', `doc-header header-${tpl}`);
+          const companyBlock = this.buildCompanyBlock(data.company, palette, { colorName: tpl === 'classic' });
+          const titleMetaCol = DOM.el('div', 'doc-title-meta-col');
+          const titleEl = DOM.el('div', 'doc-main-title', docTitle);
+          if (tpl !== 'minimal') titleEl.style.color = palette.accentText;
+          titleMetaCol.appendChild(titleEl);
+
+          const metaEntries = this.getMetadataEntries(data.invoice, calc);
+          if (metaEntries.length > 0) {
+            const metaTable = DOM.el('div', 'doc-meta-list');
+            metaEntries.forEach(([k, v]) => {
+              const row = DOM.el('div', 'doc-meta-row');
+              row.appendChild(DOM.el('span', 'meta-k', k));
+              row.appendChild(DOM.el('span', 'meta-v', v));
+              metaTable.appendChild(row);
+            });
+            titleMetaCol.appendChild(metaTable);
+          }
+          header.append(companyBlock, titleMetaCol);
+          sheet.appendChild(header);
+
+          if (tpl === 'minimal') {
+            const hr = DOM.el('div', 'minimal-divider');
+            hr.style.backgroundColor = palette.borderTint;
+            sheet.appendChild(hr);
+          }
+
+          const clientBlock = this.buildClientBlock(data.client, palette, 'Bill To');
+          if (clientBlock) {
+            const partyBand = DOM.el('section', `doc-party-band band-${tpl}`);
+            if (tpl === 'modern') {
+              partyBand.style.backgroundColor = palette.softBg;
+              partyBand.style.borderLeft = `3px solid ${palette.accent}`;
+            }
+            partyBand.appendChild(clientBlock);
+            sheet.appendChild(partyBand);
+          }
+        } else {
+          // Clean continuation header on page 2+
+          const contHeader = DOM.el('div', 'doc-continuation-header');
+          const leftLabel = DOM.el(
+            'span',
+            'cont-company',
+            DOM.hasText(data.company?.name) ? data.company.name.trim() : docTitle
+          );
+          const rightLabel = DOM.el(
+            'span',
+            'cont-meta',
+            DOM.hasText(data.invoice?.number) ? `${docTitle} • ${data.invoice.number.trim()}` : docTitle
+          );
+          contHeader.append(leftLabel, rightLabel);
+          sheet.appendChild(contHeader);
+        }
+
+        sandboxEl.appendChild(sheet);
+        return sheet;
+      };
+
+      const cloneEmptyTableShell = (fullTable) => {
+        const tbl = fullTable.cloneNode(false);
+        const thead = fullTable.querySelector('thead').cloneNode(true);
+        const tbody = document.createElement('tbody');
+        tbl.append(thead, tbody);
+        return { tbl, tbody };
+      };
+
+      // Build full table once to extract exact row nodes
+      const masterTable = this.buildItemsTable(data, calc, palette, tpl);
+      const allRows = Array.from(masterTable.querySelectorAll('tbody tr'));
+
+      const pages = [];
+      let currentSheet = createSheetFrame(true);
+      pages.push(currentSheet);
+
+      let currentItemsWrap = DOM.el('section', 'doc-items-section');
+      let { tbl: currentTable, tbody: currentTbody } = cloneEmptyTableShell(masterTable);
+      currentItemsWrap.appendChild(currentTable);
+      currentSheet.appendChild(currentItemsWrap);
+
+      allRows.forEach((rowNode) => {
+        currentTbody.appendChild(rowNode);
+        if (currentSheet.scrollHeight > PAGE_HEIGHT_PX - RESERVED_FOOTER_PX) {
+          // Move row onto a fresh page with repeated table header
+          currentTbody.removeChild(rowNode);
+          currentSheet = createSheetFrame(false);
+          pages.push(currentSheet);
+
+          currentItemsWrap = DOM.el('section', 'doc-items-section');
+          const nextShell = cloneEmptyTableShell(masterTable);
+          currentTable = nextShell.tbl;
+          currentTbody = nextShell.tbody;
+          currentItemsWrap.appendChild(currentTable);
+          currentSheet.appendChild(currentItemsWrap);
+          currentTbody.appendChild(rowNode);
+        }
+      });
+
+      // Totals block: keep intact; move to next page if it overflows
+      const totalsBlock = this.buildTotalsSection(data, calc, palette, tpl);
+      const bottomDetails = this.buildPaymentAndNotesBlock(data, calc, palette);
+
+      const summarySplit = DOM.el('section', 'doc-summary-split');
+      const leftCol = bottomDetails || DOM.el('div', 'doc-bottom-empty');
+      summarySplit.append(leftCol, totalsBlock);
+      currentSheet.appendChild(summarySplit);
+
+      if (currentSheet.scrollHeight > PAGE_HEIGHT_PX - RESERVED_FOOTER_PX) {
+        currentSheet.removeChild(summarySplit);
+
+        // Try keeping totals on current page if totals alone fit, and move notes/payment to next page
+        const soloTotalsWrap = DOM.el('section', 'doc-summary-split');
+        soloTotalsWrap.append(DOM.el('div', 'doc-bottom-empty'), totalsBlock);
+        currentSheet.appendChild(soloTotalsWrap);
+
+        if (currentSheet.scrollHeight > PAGE_HEIGHT_PX - RESERVED_FOOTER_PX) {
+          // Neither fits -> move entire summarySplit to new page
+          currentSheet.removeChild(soloTotalsWrap);
+          currentSheet = createSheetFrame(false);
+          pages.push(currentSheet);
+          const freshSplit = DOM.el('section', 'doc-summary-split');
+          freshSplit.append(bottomDetails || DOM.el('div', 'doc-bottom-empty'), totalsBlock);
+          currentSheet.appendChild(freshSplit);
+        } else if (bottomDetails) {
+          // Totals stayed on current page; move bottomDetails cleanly to next page
+          currentSheet = createSheetFrame(false);
+          pages.push(currentSheet);
+          currentSheet.appendChild(bottomDetails);
+        }
+      }
+
+      // Attach footers with accurate "Page X of Y" counts
+      const totalPages = pages.length;
+      pages.forEach((sheet, idx) => {
+        const footer = this.buildFooter(data, idx + 1, totalPages);
+        if (footer) sheet.appendChild(footer);
+      });
+
+      return pages;
     }
   };
 
   /* ==========================================================================
-     6. DEDICATED EXPORT ENGINE (PDF & High-Res JPG)
+     6. DEDICATED EXPORT ENGINE (PDF, JPG & PRINT)
      ========================================================================== */
-  const ExportEngine = {
-    sanitizeFilename(raw) {
-      const cleaned = (raw || 'Invoice')
-        .trim()
-        .replace(/[^a-zA-Z0-9\-_]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-      return cleaned || 'Invoice';
-    },
 
+  const ExportEngine = {
     async waitForAssets(container) {
       if (document.fonts && document.fonts.ready) {
-        try { await document.fonts.ready; } catch (_) {}
+        try {
+          await document.fonts.ready;
+        } catch {
+          // Ignore font readiness rejection
+        }
       }
-      const imgs = Array.from(container.querySelectorAll('img'));
+      const images = Array.from(container.querySelectorAll('img'));
       await Promise.all(
-        imgs.map((img) => {
-          if (img.complete) return Promise.resolve();
-          return new Promise((res) => {
-            img.onload = res;
-            img.onerror = res;
-          });
-        })
+        images.map(
+          (img) =>
+            new Promise((resolve) => {
+              if (img.complete) return resolve();
+              img.onload = () => resolve();
+              img.onerror = () => resolve();
+            })
+        )
       );
     },
 
-    async renderPagesToCanvases(invoiceData, calc) {
-      if (typeof window.html2canvas !== 'function') {
-        throw new Error('Export library (html2canvas) failed to load. Check your internet connection or reload the page.');
+    async exportPDF(invoiceData, calc, notify) {
+      if (typeof window.html2canvas !== 'function' || !window.jspdf?.jsPDF) {
+        notify(
+          'PDF export library is unavailable offline. Use the Print button and choose "Save as PDF".',
+          'warning'
+        );
+        return;
       }
+
       const sandbox = document.getElementById('exportSandbox');
-      DocumentRenderer.renderMultiPage(sandbox, invoiceData, calc);
-      await this.waitForAssets(sandbox);
+      try {
+        const pages = DocumentRenderer.renderPaginatedExportSheets(invoiceData, calc, sandbox);
+        await this.waitForAssets(sandbox);
 
-      const pageElements = Array.from(sandbox.querySelectorAll('.a4-page'));
-      if (pageElements.length === 0) {
-        throw new Error('No invoice pages generated for export.');
-      }
-
-      const canvases = [];
-      for (const pageEl of pageElements) {
-        const canvas = await window.html2canvas(pageEl, {
-          scale: 2.2, // Crisp 210+ DPI print quality
-          useCORS: true,
-          backgroundColor: '#ffffff',
-          logging: false
+        const { jsPDF } = window.jspdf;
+        const pdf = new jsPDF({
+          orientation: 'portrait',
+          unit: 'mm',
+          format: 'a4',
+          compress: true
         });
-        canvases.push(canvas);
+
+        for (let i = 0; i < pages.length; i += 1) {
+          const canvas = await window.html2canvas(pages[i], {
+            scale: 2,
+            useCORS: true,
+            backgroundColor: '#FFFFFF',
+            logging: false,
+            width: 794,
+            height: 1123
+          });
+          const imgData = canvas.toDataURL('image/jpeg', 0.96);
+          if (i > 0) pdf.addPage('a4', 'portrait');
+          pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+        }
+
+        const safeNum = DOM.sanitizeFilename(invoiceData.invoice?.number || 'Draft');
+        pdf.save(`Invoice-${safeNum}.pdf`);
+        notify(`Downloaded Invoice-${safeNum}.pdf (${pages.length} page${pages.length > 1 ? 's' : ''})`, 'success');
+      } catch (err) {
+        notify(`PDF export failed: ${err.message || 'Rendering error'}`, 'error');
+      } finally {
+        sandbox.innerHTML = '';
       }
-      sandbox.innerHTML = '';
-      return canvases;
     },
 
-    async downloadPDF(invoiceData, calc) {
-      if (!window.jspdf || !window.jspdf.jsPDF) {
-        throw new Error('PDF library (jsPDF) failed to load. Check your connection or use the Print button to Save as PDF.');
+    async exportJPG(invoiceData, calc, notify) {
+      if (typeof window.html2canvas !== 'function') {
+        notify('JPG export library is unavailable offline. Please check internet connection or use Print.', 'warning');
+        return;
       }
-      const canvases = await this.renderPagesToCanvases(invoiceData, calc);
-      const { jsPDF } = window.jspdf;
-      const pdf = new jsPDF({
-        orientation: 'portrait',
-        unit: 'mm',
-        format: 'a4',
-        compress: true
-      });
 
-      canvases.forEach((canvas, idx) => {
-        if (idx > 0) pdf.addPage('a4', 'portrait');
-        const imgData = canvas.toDataURL('image/jpeg', 0.96);
-        pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-      });
+      const sandbox = document.getElementById('exportSandbox');
+      try {
+        const pages = DocumentRenderer.renderPaginatedExportSheets(invoiceData, calc, sandbox);
+        await this.waitForAssets(sandbox);
 
-      const baseName = this.sanitizeFilename(`Invoice-${invoiceData.invoice.number || 'Draft'}`);
-      pdf.save(`${baseName}.pdf`);
-    },
+        const safeNum = DOM.sanitizeFilename(invoiceData.invoice?.number || 'Draft');
+        const total = pages.length;
 
-    async downloadJPG(invoiceData, calc) {
-      const canvases = await this.renderPagesToCanvases(invoiceData, calc);
-      const baseName = this.sanitizeFilename(`Invoice-${invoiceData.invoice.number || 'Draft'}`);
+        for (let i = 0; i < total; i += 1) {
+          const canvas = await window.html2canvas(pages[i], {
+            scale: 2.2,
+            useCORS: true,
+            backgroundColor: '#FFFFFF',
+            logging: false,
+            width: 794,
+            height: 1123
+          });
 
-      canvases.forEach((canvas, idx) => {
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
-        const link = document.createElement('a');
-        link.href = dataUrl;
-        link.download = canvases.length > 1
-          ? `${baseName}-Page-${idx + 1}.jpg`
-          : `${baseName}.jpg`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      });
-      return canvases.length;
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+          const link = document.createElement('a');
+          link.href = dataUrl;
+          link.download = total > 1
+            ? `Invoice-${safeNum}-Page-${i + 1}.jpg`
+            : `Invoice-${safeNum}.jpg`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+
+          // Small pause between downloads for multi-page JPGs so browsers don't block multiple downloads
+          if (total > 1 && i < total - 1) {
+            await new Promise((r) => setTimeout(r, 320));
+          }
+        }
+
+        notify(
+          total > 1
+            ? `Exported ${total} A4 JPG pages for Invoice-${safeNum}.`
+            : `Downloaded Invoice-${safeNum}.jpg`,
+          'success'
+        );
+      } catch (err) {
+        notify(`JPG export failed: ${err.message || 'Rendering error'}`, 'error');
+      } finally {
+        sandbox.innerHTML = '';
+      }
     }
   };
 
   /* ==========================================================================
-     7. MAIN APPLICATION CONTROLLER
+     7. APPLICATION CONTROLLER (State, Events, Autosave & Modals)
      ========================================================================== */
+
   const AppController = {
     state: {
       invoice: createDefaultInvoice(),
@@ -1174,11 +1477,47 @@
       zoom: 1,
       autoFit: true,
       autosaveTimer: null,
-      isExporting: false
+      isExporting: false,
+      userHasEdited: false
+    },
+
+    normalizeInvoiceSchema(raw) {
+      const base = createDefaultInvoice(
+        raw?.invoice?.number || 'INV-2026-001',
+        raw?.design?.template || 'classic'
+      );
+      if (!raw || typeof raw !== 'object') return base;
+
+      return {
+        ...base,
+        ...raw,
+        company: { ...base.company, ...(raw.company || {}) },
+        client: { ...base.client, ...(raw.client || {}) },
+        invoice: { ...base.invoice, ...(raw.invoice || {}) },
+        taxSettings: { ...base.taxSettings, ...(raw.taxSettings || {}) },
+        discount: { ...base.discount, ...(raw.discount || {}) },
+        charges: {
+          shipping: { ...base.charges.shipping, ...(raw.charges?.shipping || {}) },
+          other: { ...base.charges.other, ...(raw.charges?.other || {}) }
+        },
+        payment: { ...base.payment, ...(raw.payment || {}) },
+        design: { ...base.design, ...(raw.design || {}) },
+        items: Array.isArray(raw.items) && raw.items.length > 0
+          ? raw.items.map((it) => ({
+              ...createEmptyItem(),
+              ...it,
+              discount: { type: 'percentage', value: 0, ...(it.discount || {}) },
+              tax: { enabled: false, rate: 0, label: '', category: 'GST', ...(it.tax || {}) }
+            }))
+          : [createEmptyItem()]
+      };
     },
 
     async init() {
       this.bindStaticEvents();
+      this.syncFormFromState();
+      this.renderLineItemsEditor();
+      this.updatePreview();
       this.setupResponsiveZoom();
 
       try {
@@ -1187,25 +1526,28 @@
         this.state.savedInvoices = await StorageEngine.getAllInvoices();
         this.updateSavedCountBadge();
 
-        if (prefs.lastInvoiceId) {
-          const existing = await StorageEngine.getInvoiceById(prefs.lastInvoiceId);
-          if (existing) {
-            this.state.invoice = existing;
+        // Only hydrate from storage if the user hasn't already begun typing
+        if (!this.state.userHasEdited) {
+          if (prefs.lastInvoiceId) {
+            const existing = await StorageEngine.getInvoiceById(prefs.lastInvoiceId);
+            if (existing && !this.state.userHasEdited) {
+              this.state.invoice = this.normalizeInvoiceSchema(existing);
+            } else if (!this.state.userHasEdited) {
+              this.state.invoice = createDefaultInvoice(this.generateNextInvoiceNumber(), prefs.defaultTemplate || 'classic');
+            }
           } else {
             this.state.invoice = createDefaultInvoice(this.generateNextInvoiceNumber(), prefs.defaultTemplate || 'classic');
           }
-        } else {
-          this.state.invoice = createDefaultInvoice(this.generateNextInvoiceNumber(), prefs.defaultTemplate || 'classic');
+
+          this.syncFormFromState();
+          this.renderLineItemsEditor();
+          this.updatePreview();
         }
+        this.checkDuplicateInvoiceNumber();
       } catch (err) {
         this.setSaveStatus('error', 'Storage unavailable');
         this.showToast('Browser storage restricted. Invoices can still be created and exported.', 'warning');
       }
-
-      this.syncFormFromState();
-      this.renderLineItemsEditor();
-      this.updatePreview();
-      this.checkDuplicateInvoiceNumber();
     },
 
     generateNextInvoiceNumber() {
@@ -1213,37 +1555,44 @@
       const prefix = `INV-${year}-`;
       let maxSeq = 0;
       this.state.savedInvoices.forEach((inv) => {
-        const num = inv.invoice?.number || '';
+        const num = String(inv.invoice?.number || '');
         if (num.startsWith(prefix)) {
           const tail = parseInt(num.slice(prefix.length), 10);
-          if (Number.isFinite(tail) && tail > maxSeq) maxSeq = tail;
+          if (!Number.isNaN(tail) && tail > maxSeq) maxSeq = tail;
         }
       });
       return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
     },
 
     setNestedValue(obj, path, value) {
-      const parts = path.split('.');
-      let curr = obj;
-      for (let i = 0; i < parts.length - 1; i++) {
-        if (!curr[parts[i]]) curr[parts[i]] = {};
-        curr = curr[parts[i]];
+      const keys = path.split('.');
+      let target = obj;
+      for (let i = 0; i < keys.length - 1; i += 1) {
+        if (!target[keys[i]] || typeof target[keys[i]] !== 'object') {
+          target[keys[i]] = {};
+        }
+        target = target[keys[i]];
       }
-      curr[parts[parts.length - 1]] = value;
+      target[keys[keys.length - 1]] = value;
     },
 
     getNestedValue(obj, path) {
-      return path.split('.').reduce((acc, part) => (acc ? acc[part] : undefined), obj);
+      return path.split('.').reduce((acc, k) => (acc && acc[k] !== undefined ? acc[k] : ''), obj);
     },
 
     /* ---------------- Event Bindings ---------------- */
     bindStaticEvents() {
       // Bound form fields via data-path
       document.querySelectorAll('[data-path]').forEach((el) => {
-        const eventType = el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input';
-        el.addEventListener(eventType, (e) => {
+        const handler = (e) => {
+          this.state.userHasEdited = true;
           const path = e.target.getAttribute('data-path');
-          const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+          let val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+          if (e.target.type === 'number') {
+            const cleaned = String(e.target.value).replace(/,/g, '').trim();
+            const parsed = parseFloat(cleaned);
+            val = cleaned === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+          }
           this.setNestedValue(this.state.invoice, path, val);
 
           if (path === 'discount.enabled') {
@@ -1252,6 +1601,8 @@
             document.getElementById('shippingFields').classList.toggle('hidden', !val);
           } else if (path === 'charges.other.enabled') {
             document.getElementById('otherChargeFields').classList.toggle('hidden', !val);
+          } else if (path === 'payment.method') {
+            this.updatePaymentMethodFieldsUI();
           } else if (path === 'invoice.number') {
             this.checkDuplicateInvoiceNumber();
           } else if (path === 'invoice.currency') {
@@ -1260,36 +1611,44 @@
 
           this.updatePreview();
           this.scheduleAutosave();
-        });
+        };
+        el.addEventListener('input', handler);
+        el.addEventListener('change', handler);
       });
 
       // Template Switching (Strictly preserves all data & calculations)
-      document.querySelectorAll('.template-card').forEach((card) => {
-        card.addEventListener('click', () => {
-          const tpl = card.getAttribute('data-template');
+      document.querySelectorAll('.template-card').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tpl = btn.getAttribute('data-template');
           this.state.invoice.design.template = tpl;
           StorageEngine.savePrefs({ defaultTemplate: tpl });
-          this.updateTemplateSelectorUI();
+          this.syncTemplateUI();
           this.updatePreview();
           this.scheduleAutosave();
         });
       });
 
-      // Logo Upload & Removal
-      const logoInput = document.getElementById('logoFileInput');
+      // PNG Logo Upload
       const dropzone = document.getElementById('logoDropzone');
-      document.getElementById('btnUploadLogo').addEventListener('click', () => logoInput.click());
-      dropzone.addEventListener('click', () => logoInput.click());
+      const fileInput = document.getElementById('logoFileInput');
+      const btnUpload = document.getElementById('btnUploadLogo');
+      const btnRemove = document.getElementById('btnRemoveLogo');
+
+      const triggerPicker = () => fileInput.click();
+      btnUpload.addEventListener('click', triggerPicker);
+      dropzone.addEventListener('click', (e) => {
+        if (e.target !== fileInput) triggerPicker();
+      });
       dropzone.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          logoInput.click();
+          triggerPicker();
         }
       });
 
       dropzone.addEventListener('dragover', (e) => {
         e.preventDefault();
-        dropzone.style.borderColor = '#2563eb';
+        dropzone.style.borderColor = '#2563EB';
       });
       dropzone.addEventListener('dragleave', () => {
         dropzone.style.borderColor = '';
@@ -1297,45 +1656,46 @@
       dropzone.addEventListener('drop', (e) => {
         e.preventDefault();
         dropzone.style.borderColor = '';
-        if (e.dataTransfer?.files?.[0]) {
-          this.handleLogoFile(e.dataTransfer.files[0]);
-        }
+        const file = e.dataTransfer?.files?.[0];
+        if (file) this.handleLogoFile(file);
       });
 
-      logoInput.addEventListener('change', (e) => {
-        if (e.target.files?.[0]) {
-          this.handleLogoFile(e.target.files[0]);
-          logoInput.value = '';
-        }
+      fileInput.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        if (file) this.handleLogoFile(file);
+        fileInput.value = '';
       });
 
-      document.getElementById('btnRemoveLogo').addEventListener('click', () => {
+      btnRemove.addEventListener('click', () => {
         this.state.invoice.company.logo = null;
         this.state.invoice.design.extractedColor = null;
         if (this.state.invoice.design.autoColor) {
-          this.state.invoice.design.accentColor = DEFAULT_ACCENT;
+          this.state.invoice.design.accentColor = ColorEngine.DEFAULT_ACCENT;
         }
-        this.updateLogoAndColorUI();
+        this.syncBrandingUI();
         this.updatePreview();
         this.scheduleAutosave();
+        this.showToast('Logo removed.', 'info');
       });
 
-      // Accent Color Controls
-      document.getElementById('accentColorPicker').addEventListener('input', (e) => {
+      // Accent Color Picker & Auto Reset
+      const colorPicker = document.getElementById('accentColorPicker');
+      colorPicker.addEventListener('input', (e) => {
         this.state.invoice.design.accentColor = e.target.value.toUpperCase();
         this.state.invoice.design.autoColor = false;
-        this.updateLogoAndColorUI();
+        this.syncBrandingUI();
         this.updatePreview();
         this.scheduleAutosave();
       });
 
       document.getElementById('btnResetAutoColor').addEventListener('click', () => {
         this.state.invoice.design.autoColor = true;
-        this.state.invoice.design.accentColor = this.state.invoice.design.extractedColor || DEFAULT_ACCENT;
-        this.updateLogoAndColorUI();
+        this.state.invoice.design.accentColor =
+          this.state.invoice.design.extractedColor || ColorEngine.DEFAULT_ACCENT;
+        this.syncBrandingUI();
         this.updatePreview();
         this.scheduleAutosave();
-        this.showToast('Reset to automatic brand accent color.', 'success');
+        this.showToast('Accent color reset to automatic mode.', 'info');
       });
 
       // Add Line Item
@@ -1347,10 +1707,10 @@
       });
 
       // Top Navigation Actions
-      document.getElementById('btnNewInvoice').addEventListener('click', () => this.promptNewInvoice());
+      document.getElementById('btnNewInvoice').addEventListener('click', () => this.handleNewInvoice());
       document.getElementById('btnModalNewInvoice').addEventListener('click', () => {
         this.closeSavedModal();
-        this.promptNewInvoice();
+        this.handleNewInvoice();
       });
 
       document.getElementById('btnSavedInvoices').addEventListener('click', () => this.openSavedModal());
@@ -1363,8 +1723,33 @@
         window.print();
       });
 
-      document.getElementById('btnDownloadPdf').addEventListener('click', () => this.handleExport('pdf'));
-      document.getElementById('btnDownloadJpg').addEventListener('click', () => this.handleExport('jpg'));
+      document.getElementById('btnDownloadPdf').addEventListener('click', async () => {
+        if (this.state.isExporting) return;
+        this.state.isExporting = true;
+        const btn = document.getElementById('btnDownloadPdf');
+        btn.disabled = true;
+        try {
+          const calc = CalculationEngine.calculate(this.state.invoice);
+          await ExportEngine.exportPDF(this.state.invoice, calc, (m, t) => this.showToast(m, t));
+        } finally {
+          this.state.isExporting = false;
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById('btnDownloadJpg').addEventListener('click', async () => {
+        if (this.state.isExporting) return;
+        this.state.isExporting = true;
+        const btn = document.getElementById('btnDownloadJpg');
+        btn.disabled = true;
+        try {
+          const calc = CalculationEngine.calculate(this.state.invoice);
+          await ExportEngine.exportJPG(this.state.invoice, calc, (m, t) => this.showToast(m, t));
+        } finally {
+          this.state.isExporting = false;
+          btn.disabled = false;
+        }
+      });
 
       // Mobile Editor / Preview Tabs
       document.querySelectorAll('.mobile-tab').forEach((tab) => {
@@ -1376,84 +1761,163 @@
             t.classList.toggle('active', active);
             t.setAttribute('aria-selected', String(active));
           });
-          if (view === 'preview') this.fitPreviewToViewport();
+          if (view === 'preview') {
+            this.state.autoFit = true;
+            requestAnimationFrame(() => this.fitPreviewToViewport());
+          }
         });
       });
 
-      // Preview Zoom Controls
+      // Zoom Controls
       document.getElementById('btnZoomIn').addEventListener('click', () => {
         this.state.autoFit = false;
-        this.setZoom(Math.min(1.4, +(this.state.zoom + 0.1).toFixed(2)));
+        this.setZoom(Math.min(1.5, +(this.state.zoom + 0.1).toFixed(2)));
       });
       document.getElementById('btnZoomOut').addEventListener('click', () => {
         this.state.autoFit = false;
-        this.setZoom(Math.max(0.4, +(this.state.zoom - 0.1).toFixed(2)));
+        this.setZoom(Math.max(0.35, +(this.state.zoom - 0.1).toFixed(2)));
       });
       document.getElementById('btnZoomFit').addEventListener('click', () => {
         this.state.autoFit = true;
         this.fitPreviewToViewport();
       });
+
+      // Close modals on Escape
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          this.closeSavedModal();
+          this.closeConfirmModal(null);
+        }
+      });
     },
 
-    /* ---------------- Logo & Color Handling ---------------- */
+    /* ---------------- Logo Handling ---------------- */
     async handleLogoFile(file) {
-      const errBox = document.getElementById('logoErrorMsg');
-      errBox.classList.add('hidden');
+      const errorEl = document.getElementById('logoErrorMsg');
+      errorEl.classList.add('hidden');
+      errorEl.textContent = '';
 
       if (file.type !== 'image/png') {
-        errBox.textContent = 'Invalid file format. Please upload a transparent PNG image (.png).';
-        errBox.classList.remove('hidden');
+        errorEl.textContent = 'Invalid file format. Please upload a transparent PNG (.png) image.';
+        errorEl.classList.remove('hidden');
         return;
       }
 
-      if (file.size > MAX_LOGO_BYTES) {
-        errBox.textContent = 'File exceeds the 5 MB size limit. Please choose a smaller PNG.';
-        errBox.classList.remove('hidden');
+      const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
+      if (file.size > MAX_BYTES) {
+        errorEl.textContent = 'Logo exceeds the 5 MB size limit. Please choose a smaller PNG.';
+        errorEl.classList.remove('hidden');
         return;
       }
 
-      try {
-        const dataUrl = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error('Failed to read image file.'));
-          reader.readAsDataURL(file);
-        });
-
-        // Verify image actually decodes cleanly
-        await new Promise((resolve, reject) => {
-          const probe = new Image();
-          probe.onload = resolve;
-          probe.onerror = () => reject(new Error('Corrupted PNG image file.'));
-          probe.src = dataUrl;
-        });
-
-        this.state.invoice.company.logo = dataUrl;
-        const extracted = await ColorEngine.extractDominantColor(dataUrl);
-        this.state.invoice.design.extractedColor = extracted;
-
-        if (this.state.invoice.design.autoColor) {
-          this.state.invoice.design.accentColor = extracted;
+      const reader = new FileReader();
+      reader.onload = async (ev) => {
+        const dataUrl = ev.target?.result;
+        if (!dataUrl || typeof dataUrl !== 'string') {
+          errorEl.textContent = 'Failed to read PNG file.';
+          errorEl.classList.remove('hidden');
+          return;
         }
 
-        this.updateLogoAndColorUI();
-        this.updatePreview();
-        this.scheduleAutosave();
-        this.showToast('PNG logo uploaded and brand color extracted.', 'success');
-      } catch (err) {
-        errBox.textContent = err.message || 'Unable to process PNG logo.';
-        errBox.classList.remove('hidden');
+        // Verify image integrity before storing
+        const testImg = new Image();
+        testImg.onload = async () => {
+          this.state.invoice.company.logo = dataUrl;
+          const dominant = await ColorEngine.extractDominantColor(dataUrl);
+          this.state.invoice.design.extractedColor = dominant;
+
+          if (this.state.invoice.design.autoColor) {
+            this.state.invoice.design.accentColor = dominant;
+          }
+
+          this.syncBrandingUI();
+          this.updatePreview();
+          this.scheduleAutosave();
+          this.showToast('PNG logo uploaded and brand color extracted.', 'success');
+        };
+        testImg.onerror = () => {
+          errorEl.textContent = 'Corrupted or unreadable PNG image.';
+          errorEl.classList.remove('hidden');
+        };
+        testImg.src = dataUrl;
+      };
+      reader.onerror = () => {
+        errorEl.textContent = 'Error reading uploaded file.';
+        errorEl.classList.remove('hidden');
+      };
+      reader.readAsDataURL(file);
+    },
+
+    /* ---------------- Form & UI Sync ---------------- */
+    syncFormFromState() {
+      const inv = this.state.invoice;
+      document.querySelectorAll('[data-path]').forEach((el) => {
+        const path = el.getAttribute('data-path');
+        const val = this.getNestedValue(inv, path);
+        if (el.type === 'checkbox') {
+          el.checked = Boolean(val);
+        } else {
+          el.value = val ?? '';
+        }
+      });
+
+      document.getElementById('invDiscountFields').classList.toggle('hidden', !inv.discount?.enabled);
+      document.getElementById('shippingFields').classList.toggle('hidden', !inv.charges?.shipping?.enabled);
+      document.getElementById('otherChargeFields').classList.toggle('hidden', !inv.charges?.other?.enabled);
+
+      this.updatePaymentMethodFieldsUI();
+      this.syncTemplateUI();
+      this.syncBrandingUI();
+    },
+
+    updatePaymentMethodFieldsUI() {
+      const method = this.state.invoice.payment?.method || '';
+      const customWrap = document.getElementById('payCustomMethodWrap');
+      if (customWrap) {
+        customWrap.classList.toggle('hidden', method !== 'Other');
+      }
+
+      const bankFields = document.querySelectorAll('.pay-group-bank');
+      const upiFields = document.querySelectorAll('.pay-group-upi');
+      const refFields = document.querySelectorAll('.pay-group-ref');
+      const refLabel = document.getElementById('payReferenceLabel');
+
+      // Show relevant method fields while keeping Cash clean
+      const showBank = method === 'Bank Transfer' || method === 'Other' || method === '';
+      const showUpi = method === 'UPI' || method === 'Other' || method === '';
+      const showRef = method !== 'Cash';
+
+      bankFields.forEach((el) => el.classList.toggle('hidden', !showBank));
+      upiFields.forEach((el) => el.classList.toggle('hidden', !showUpi));
+      refFields.forEach((el) => el.classList.toggle('hidden', !showRef));
+
+      if (refLabel) {
+        if (method === 'Cheque') refLabel.textContent = 'Cheque Number';
+        else if (method === 'PayPal') refLabel.textContent = 'PayPal Email / Transaction ID';
+        else if (method === 'Credit Card' || method === 'Debit Card') refLabel.textContent = 'Card Last 4 Digits / Auth Ref';
+        else refLabel.textContent = 'Transaction / Reference ID';
       }
     },
 
-    updateLogoAndColorUI() {
-      const { company, design } = this.state.invoice;
+    syncTemplateUI() {
+      const activeTpl = this.state.invoice.design?.template || 'classic';
+      document.querySelectorAll('.template-card').forEach((card) => {
+        const isSelected = card.getAttribute('data-template') === activeTpl;
+        card.classList.toggle('active', isSelected);
+        card.setAttribute('aria-checked', String(isSelected));
+      });
+    },
+
+    syncBrandingUI() {
+      const { logo } = this.state.invoice.company;
+      const { accentColor, autoColor, extractedColor } = this.state.invoice.design;
+
       const previewImg = document.getElementById('editorLogoPreview');
       const placeholder = document.getElementById('editorLogoPlaceholder');
       const removeBtn = document.getElementById('btnRemoveLogo');
 
-      if (company.logo) {
-        previewImg.src = company.logo;
+      if (DOM.hasText(logo)) {
+        previewImg.src = logo;
         previewImg.classList.remove('hidden');
         placeholder.classList.add('hidden');
         removeBtn.classList.remove('hidden');
@@ -1464,54 +1928,37 @@
         removeBtn.classList.add('hidden');
       }
 
-      const color = design.accentColor || DEFAULT_ACCENT;
-      document.getElementById('accentColorPicker').value = color;
-      document.getElementById('accentHexDisplay').textContent = color;
-      const modeBadge = document.getElementById('colorModeBadge');
-      if (!design.autoColor) {
-        modeBadge.textContent = 'Manual';
-      } else if (design.extractedColor) {
-        modeBadge.textContent = 'Logo Auto';
+      const hex = (accentColor || ColorEngine.DEFAULT_ACCENT).toUpperCase();
+      document.getElementById('accentColorPicker').value = hex;
+      document.getElementById('accentHexDisplay').textContent = hex;
+
+      const badge = document.getElementById('colorModeBadge');
+      if (!autoColor) {
+        badge.textContent = 'Manual';
+      } else if (extractedColor) {
+        badge.textContent = 'From Logo';
       } else {
-        modeBadge.textContent = 'Default';
+        badge.textContent = 'Default';
       }
     },
 
-    updateTemplateSelectorUI() {
-      const currentTpl = this.state.invoice.design?.template || 'classic';
-      document.querySelectorAll('.template-card').forEach((card) => {
-        const active = card.getAttribute('data-template') === currentTpl;
-        card.classList.toggle('active', active);
-        card.setAttribute('aria-checked', String(active));
-      });
-    },
-
-    syncFormFromState() {
-      document.querySelectorAll('[data-path]').forEach((el) => {
-        const path = el.getAttribute('data-path');
-        const val = this.getNestedValue(this.state.invoice, path);
-        if (el.type === 'checkbox') {
-          el.checked = Boolean(val);
-        } else {
-          el.value = val ?? '';
-        }
-      });
-
-      document.getElementById('invDiscountFields').classList.toggle('hidden', !this.state.invoice.discount?.enabled);
-      document.getElementById('shippingFields').classList.toggle('hidden', !this.state.invoice.charges?.shipping?.enabled);
-      document.getElementById('otherChargeFields').classList.toggle('hidden', !this.state.invoice.charges?.other?.enabled);
-
-      this.updateTemplateSelectorUI();
-      this.updateLogoAndColorUI();
-    },
-
     /* ---------------- Dynamic Line Items Editor ---------------- */
+    getLiveItem(index, itemId) {
+      const list = this.state.invoice.items;
+      if (list[index] && list[index].id === itemId) return list[index];
+      const found = list.find((it) => it.id === itemId);
+      if (found) return found;
+      if (!list[index]) list[index] = createEmptyItem();
+      return list[index];
+    },
+
     renderLineItemsEditor() {
       const container = document.getElementById('lineItemsContainer');
       container.innerHTML = '';
       const calc = CalculationEngine.calculate(this.state.invoice);
 
       this.state.invoice.items.forEach((item, index) => {
+        const itemId = item.id;
         const computed = calc.items[index];
         const box = DOM.el('div', 'item-editor-box');
 
@@ -1525,7 +1972,7 @@
           'item-line-total',
           CalculationEngine.formatCurrency(computed ? computed.lineTotalRounded : 0, calc.currency)
         );
-        totalBadge.setAttribute('data-item-total-id', item.id);
+        totalBadge.setAttribute('data-item-total-id', itemId);
         actions.appendChild(totalBadge);
 
         const mkActionBtn = (label, title, onClick, disabled = false) => {
@@ -1552,11 +1999,15 @@
         nameInput.type = 'text';
         nameInput.placeholder = 'Item or service name';
         nameInput.value = item.name || '';
-        nameInput.addEventListener('input', (e) => {
-          item.name = e.target.value;
+        const onNameInput = (e) => {
+          this.state.userHasEdited = true;
+          const liveItem = this.getLiveItem(index, itemId);
+          liveItem.name = e.target.value;
           this.updatePreview();
           this.scheduleAutosave();
-        });
+        };
+        nameInput.addEventListener('input', onNameInput);
+        nameInput.addEventListener('change', onNameInput);
         nameField.appendChild(nameInput);
 
         const descField = DOM.el('div', 'field col-span-2');
@@ -1564,11 +2015,15 @@
         descInput.rows = 2;
         descInput.placeholder = 'Optional detailed description';
         descInput.value = item.description || '';
-        descInput.addEventListener('input', (e) => {
-          item.description = e.target.value;
+        const onDescInput = (e) => {
+          this.state.userHasEdited = true;
+          const liveItem = this.getLiveItem(index, itemId);
+          liveItem.description = e.target.value;
           this.updatePreview();
           this.scheduleAutosave();
-        });
+        };
+        descInput.addEventListener('input', onDescInput);
+        descInput.addEventListener('change', onDescInput);
         descField.appendChild(descInput);
         mainGrid.append(nameField, descField);
         box.appendChild(mainGrid);
@@ -1583,20 +2038,26 @@
           inp.type = 'number';
           inp.min = '0';
           inp.step = step;
-          inp.value = val;
-          inp.addEventListener('input', (e) => {
-            onVal(e.target.value);
+          inp.value = val ?? '';
+          const handleNum = (e) => {
+            this.state.userHasEdited = true;
+            const liveItem = this.getLiveItem(index, itemId);
+            onVal(liveItem, e.target.value);
             this.validateItems();
             this.refreshItemTotalsDisplay();
             this.updatePreview();
             this.scheduleAutosave();
-          });
+          };
+          inp.addEventListener('input', handleNum);
+          inp.addEventListener('change', handleNum);
           f.appendChild(inp);
           return f;
         };
 
-        metricsGrid.appendChild(mkNumField('Quantity', item.quantity, 'any', (v) => {
-          item.quantity = v === '' ? 0 : Math.max(0, parseFloat(v) || 0);
+        metricsGrid.appendChild(mkNumField('Quantity', item.quantity, 'any', (liveItem, v) => {
+          const cleaned = String(v).replace(/,/g, '').trim();
+          const parsed = parseFloat(cleaned);
+          liveItem.quantity = cleaned === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
         }));
 
         const unitField = DOM.el('div', 'field');
@@ -1605,16 +2066,22 @@
         unitInp.type = 'text';
         unitInp.placeholder = 'pcs / hrs';
         unitInp.value = item.unit || '';
-        unitInp.addEventListener('input', (e) => {
-          item.unit = e.target.value;
+        const onUnitInput = (e) => {
+          this.state.userHasEdited = true;
+          const liveItem = this.getLiveItem(index, itemId);
+          liveItem.unit = e.target.value;
           this.updatePreview();
           this.scheduleAutosave();
-        });
+        };
+        unitInp.addEventListener('input', onUnitInput);
+        unitInp.addEventListener('change', onUnitInput);
         unitField.appendChild(unitInp);
         metricsGrid.appendChild(unitField);
 
-        metricsGrid.appendChild(mkNumField('Unit Price', item.unitPrice, 'any', (v) => {
-          item.unitPrice = v === '' ? 0 : Math.max(0, parseFloat(v) || 0);
+        metricsGrid.appendChild(mkNumField('Unit Price', item.unitPrice, 'any', (liveItem, v) => {
+          const cleaned = String(v).replace(/,/g, '').trim();
+          const parsed = parseFloat(cleaned);
+          liveItem.unitPrice = cleaned === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
         }));
 
         // Item Discount
@@ -1628,20 +2095,28 @@
         discInp.min = '0';
         discInp.step = 'any';
         discInp.value = item.discount?.value ?? 0;
-        discInp.addEventListener('input', (e) => {
-          if (!item.discount) item.discount = { type: 'percentage', value: 0 };
-          item.discount.value = e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0);
+        const onDiscInput = (e) => {
+          this.state.userHasEdited = true;
+          const liveItem = this.getLiveItem(index, itemId);
+          if (!liveItem.discount) liveItem.discount = { type: 'percentage', value: 0 };
+          const cleaned = String(e.target.value).replace(/,/g, '').trim();
+          const parsed = parseFloat(cleaned);
+          liveItem.discount.value = cleaned === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
           this.validateItems();
           this.refreshItemTotalsDisplay();
           this.updatePreview();
           this.scheduleAutosave();
-        });
-        const discTypeBtn = DOM.el('button', 'btn btn-secondary btn-xs', item.discount?.type === 'fixed' ? '$' : '%');
+        };
+        discInp.addEventListener('input', onDiscInput);
+        discInp.addEventListener('change', onDiscInput);
+        const discTypeBtn = DOM.el('button', 'btn btn-secondary btn-xs', item.discount?.type === 'fixed' ? 'Amt' : '%');
         discTypeBtn.type = 'button';
-        discTypeBtn.title = 'Toggle Percentage / Fixed item discount';
+        discTypeBtn.title = 'Toggle Percentage (%) / Fixed Amount discount';
         discTypeBtn.addEventListener('click', () => {
-          if (!item.discount) item.discount = { type: 'percentage', value: 0 };
-          item.discount.type = item.discount.type === 'fixed' ? 'percentage' : 'fixed';
+          this.state.userHasEdited = true;
+          const liveItem = this.getLiveItem(index, itemId);
+          if (!liveItem.discount) liveItem.discount = { type: 'percentage', value: 0 };
+          liveItem.discount.type = liveItem.discount.type === 'fixed' ? 'percentage' : 'fixed';
           this.renderLineItemsEditor();
           this.updatePreview();
           this.scheduleAutosave();
@@ -1658,8 +2133,10 @@
         taxCheck.type = 'checkbox';
         taxCheck.checked = Boolean(item.tax?.enabled);
         taxCheck.addEventListener('change', (e) => {
-          if (!item.tax) item.tax = { enabled: false, rate: 0, label: '', category: 'GST' };
-          item.tax.enabled = e.target.checked;
+          this.state.userHasEdited = true;
+          const liveItem = this.getLiveItem(index, itemId);
+          if (!liveItem.tax) liveItem.tax = { enabled: false, rate: 0, label: '', category: 'GST' };
+          liveItem.tax.enabled = e.target.checked;
           this.refreshItemTotalsDisplay();
           this.updatePreview();
           this.scheduleAutosave();
@@ -1674,8 +2151,10 @@
           taxCatSelect.appendChild(opt);
         });
         taxCatSelect.addEventListener('change', (e) => {
-          if (!item.tax) item.tax = { enabled: true, rate: 0, label: '', category: 'GST' };
-          item.tax.category = e.target.value;
+          this.state.userHasEdited = true;
+          const liveItem = this.getLiveItem(index, itemId);
+          if (!liveItem.tax) liveItem.tax = { enabled: true, rate: 0, label: '', category: 'GST' };
+          liveItem.tax.category = e.target.value;
           this.updatePreview();
           this.scheduleAutosave();
         });
@@ -1687,18 +2166,27 @@
         taxRateInp.step = 'any';
         taxRateInp.placeholder = 'Tax %';
         taxRateInp.value = item.tax?.rate ?? 0;
-        taxRateInp.addEventListener('input', (e) => {
-          if (!item.tax) item.tax = { enabled: true, rate: 0, label: '', category: 'GST' };
-          item.tax.rate = e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0);
-          if (item.tax.rate > 0) {
-            item.tax.enabled = true;
+        const onTaxRateInput = (e) => {
+          this.state.userHasEdited = true;
+          const liveItem = this.getLiveItem(index, itemId);
+          if (!liveItem.tax) liveItem.tax = { enabled: true, rate: 0, label: '', category: 'GST' };
+          const cleaned = String(e.target.value).replace(/,/g, '').trim();
+          const parsed = parseFloat(cleaned);
+          liveItem.tax.rate = cleaned === '' || !Number.isFinite(parsed) ? 0 : Math.max(0, parsed);
+          if (liveItem.tax.rate > 0) {
+            liveItem.tax.enabled = true;
             taxCheck.checked = true;
+          } else {
+            liveItem.tax.enabled = false;
+            taxCheck.checked = false;
           }
           this.validateItems();
           this.refreshItemTotalsDisplay();
           this.updatePreview();
           this.scheduleAutosave();
-        });
+        };
+        taxRateInp.addEventListener('input', onTaxRateInput);
+        taxRateInp.addEventListener('change', onTaxRateInput);
 
         taxGrid.append(taxCheckWrap, taxCatSelect, taxRateInp);
         box.appendChild(taxGrid);
@@ -1722,16 +2210,17 @@
       const issues = [];
       this.state.invoice.items.forEach((it, idx) => {
         if (it.quantity < 0 || it.unitPrice < 0) {
-          issues.push(`Item #${idx + 1}: Quantity and unit price cannot be negative.`);
+          issues.push(`Item #${idx + 1} cannot have negative quantity or price.`);
         }
-        if (it.discount?.type === 'percentage' && it.discount?.value > 100) {
-          issues.push(`Item #${idx + 1}: Percentage discount cannot exceed 100%.`);
+        if (it.discount?.type === 'percentage' && it.discount.value > 100) {
+          issues.push(`Item #${idx + 1} percentage discount cannot exceed 100%.`);
         }
         if (it.tax?.enabled && (it.tax.rate < 0 || it.tax.rate > 100)) {
-          issues.push(`Item #${idx + 1}: Tax rate must be between 0% and 100%.`);
+          issues.push(`Item #${idx + 1} tax rate must be between 0% and 100%.`);
         }
       });
-      if (issues.length) {
+
+      if (issues.length > 0) {
         banner.textContent = issues[0];
         banner.classList.remove('hidden');
       } else {
@@ -1740,19 +2229,19 @@
     },
 
     moveItem(index, delta) {
-      const target = index + delta;
+      const targetIdx = index + delta;
       const list = this.state.invoice.items;
-      if (target < 0 || target >= list.length) return;
-      [list[index], list[target]] = [list[target], list[index]];
+      if (targetIdx < 0 || targetIdx >= list.length) return;
+      [list[index], list[targetIdx]] = [list[targetIdx], list[index]];
       this.renderLineItemsEditor();
       this.updatePreview();
       this.scheduleAutosave();
     },
 
     duplicateItem(index) {
-      const clone = JSON.parse(JSON.stringify(this.state.invoice.items[index]));
-      clone.id = generateUUID();
-      this.state.invoice.items.splice(index + 1, 0, clone);
+      const copy = JSON.parse(JSON.stringify(this.state.invoice.items[index]));
+      copy.id = generateId('item');
+      this.state.invoice.items.splice(index + 1, 0, copy);
       this.renderLineItemsEditor();
       this.updatePreview();
       this.scheduleAutosave();
@@ -1766,45 +2255,83 @@
       this.scheduleAutosave();
     },
 
-    /* ---------------- Live Preview & Zoom ---------------- */
+    /* ---------------- Live Preview & Responsive Zoom ---------------- */
     updatePreview() {
+      const viewport = document.getElementById('previewViewport');
+      const prevScrollTop = viewport ? viewport.scrollTop : 0;
+      const prevScrollLeft = viewport ? viewport.scrollLeft : 0;
+
       const target = document.getElementById('liveInvoiceRenderTarget');
       const calc = CalculationEngine.calculate(this.state.invoice);
-      DocumentRenderer.renderMultiPage(target, this.state.invoice, calc);
+      const sheet = DocumentRenderer.renderFullDocument(this.state.invoice, calc);
+      target.replaceChildren(sheet);
 
-      const pageCount = target.querySelectorAll('.a4-page').length;
-      const totalStr = CalculationEngine.formatCurrency(calc.grandTotal, calc.currency);
-      document.getElementById('previewMetaSummary').textContent =
-        `A4 • ${pageCount} ${pageCount === 1 ? 'Page' : 'Pages'} • Total: ${totalStr}`;
+      // Re-sync stage dimensions for current zoom without resetting scroll position
+      this.setZoom(this.state.zoom);
+      if (viewport) {
+        viewport.scrollTop = prevScrollTop;
+        viewport.scrollLeft = prevScrollLeft;
+      }
 
-      if (this.state.autoFit) {
-        this.fitPreviewToViewport();
+      const summary = document.getElementById('previewMetaSummary');
+      summary.textContent = `A4 • Total: ${CalculationEngine.formatCurrency(calc.grandTotal, calc.currency)}`;
+
+      const statusBadge = document.getElementById('editorPaymentStatusBadge');
+      const dueHint = document.getElementById('editorBalanceDueText');
+      if (statusBadge) {
+        statusBadge.textContent = calc.paymentStatus;
+        statusBadge.className = 'pay-status-pill ' + (
+          calc.paymentStatus === 'Paid'
+            ? 'status-paid'
+            : calc.paymentStatus === 'Partially Paid'
+              ? 'status-partial'
+              : 'status-unpaid'
+        );
+      }
+      if (dueHint) {
+        dueHint.textContent = `Balance Due: ${CalculationEngine.formatCurrency(calc.balanceDue, calc.currency)}`;
       }
     },
 
     setupResponsiveZoom() {
+      const viewport = document.getElementById('previewViewport');
+      if (window.ResizeObserver && viewport) {
+        const ro = new ResizeObserver(() => {
+          if (this.state.autoFit) this.fitPreviewToViewport();
+        });
+        ro.observe(viewport);
+      }
       window.addEventListener('resize', () => {
         if (this.state.autoFit) this.fitPreviewToViewport();
       });
+      this.fitPreviewToViewport();
     },
 
     fitPreviewToViewport() {
       const viewport = document.getElementById('previewViewport');
-      const stage = document.getElementById('previewStage');
-      if (!viewport || !stage) return;
-      const availWidth = viewport.clientWidth - 40;
-      const a4WidthPx = 794; // 210mm at 96dpi
-      if (availWidth > 100) {
-        const ideal = Math.min(1, +(availWidth / a4WidthPx).toFixed(2));
-        this.setZoom(Math.max(0.35, ideal));
-      }
+      if (!viewport) return;
+      const rectWidth = viewport.clientWidth || viewport.getBoundingClientRect().width;
+      if (rectWidth <= 0) return;
+      const padding = rectWidth < 600 ? 16 : 36;
+      const availableW = Math.max(240, rectWidth - padding);
+      const idealZoom = Math.min(1, +(availableW / 794).toFixed(3));
+      this.setZoom(Math.max(0.3, idealZoom));
     },
 
-    setZoom(zoomVal) {
-      this.state.zoom = zoomVal;
+    setZoom(zoom) {
+      this.state.zoom = zoom;
       const stage = document.getElementById('previewStage');
-      stage.style.transform = `scale(${zoomVal})`;
-      document.getElementById('zoomLevelText').textContent = `${Math.round(zoomVal * 100)}%`;
+      const target = document.getElementById('liveInvoiceRenderTarget');
+      const sheet = target.querySelector('.a4-sheet');
+      const docHeight = sheet ? Math.max(1123, sheet.offsetHeight) : 1123;
+      const scaledW = Math.round(794 * zoom);
+      const scaledH = Math.round(docHeight * zoom);
+      target.style.transform = `scale(${zoom})`;
+      target.style.transformOrigin = 'top left';
+      stage.style.width = `${scaledW}px`;
+      stage.style.height = `${scaledH}px`;
+      stage.style.minHeight = `${scaledH}px`;
+      document.getElementById('zoomLevelText').textContent = `${Math.round(zoom * 100)}%`;
     },
 
     /* ---------------- Autosave & Saved Invoices Manager ---------------- */
@@ -1817,14 +2344,15 @@
 
     scheduleAutosave() {
       this.setSaveStatus('saving', 'Saving...');
-      clearTimeout(this.state.autosaveTimer);
+      if (this.state.autosaveTimer) clearTimeout(this.state.autosaveTimer);
       this.state.autosaveTimer = setTimeout(() => this.persistCurrentInvoice(), 550);
     },
 
     async persistCurrentInvoice() {
       try {
         const saved = await StorageEngine.saveInvoice(this.state.invoice);
-        this.state.invoice = saved;
+        // Update metadata in-place so live object references in editor listeners are never detached
+        this.state.invoice.updatedAt = saved.updatedAt;
         StorageEngine.savePrefs({ lastInvoiceId: saved.id });
         this.state.savedInvoices = await StorageEngine.getAllInvoices();
         this.updateSavedCountBadge();
@@ -1842,50 +2370,50 @@
 
     checkDuplicateInvoiceNumber() {
       const currentNum = (this.state.invoice.invoice?.number || '').trim().toLowerCase();
-      const warn = document.getElementById('duplicateInvoiceWarning');
+      const warning = document.getElementById('duplicateInvoiceWarning');
       if (!currentNum) {
-        warn.classList.add('hidden');
+        warning.classList.add('hidden');
         return;
       }
-      const dup = this.state.savedInvoices.some(
-        (inv) => inv.id !== this.state.invoice.id && (inv.invoice?.number || '').trim().toLowerCase() === currentNum
+      const isDup = this.state.savedInvoices.some(
+        (inv) => inv.id !== this.state.invoice.id && String(inv.invoice?.number || '').trim().toLowerCase() === currentNum
       );
-      warn.classList.toggle('hidden', !dup);
+      warning.classList.toggle('hidden', !isDup);
     },
 
-    promptNewInvoice() {
-      this.openConfirmDialog({
+    async handleNewInvoice() {
+      const confirmed = await this.openConfirmDialog({
         title: 'Create New Invoice',
-        message: 'Your current invoice is saved in your local browser storage. Start a fresh blank invoice?',
-        okLabel: 'Create New',
-        onConfirm: async () => {
-          await this.persistCurrentInvoice();
-          const prefs = StorageEngine.getPrefs();
-          const nextNum = this.generateNextInvoiceNumber();
-          this.state.invoice = createDefaultInvoice(nextNum, prefs.defaultTemplate || 'classic');
-          this.syncFormFromState();
-          this.renderLineItemsEditor();
-          this.updatePreview();
-          await this.persistCurrentInvoice();
-          this.showToast(`Created ${nextNum}`, 'success');
-        }
+        message: 'Your current invoice is saved locally. Start a fresh blank invoice?',
+        confirmText: 'Create New'
       });
+      if (!confirmed) return;
+
+      const prefs = StorageEngine.getPrefs();
+      const nextNum = this.generateNextInvoiceNumber();
+      this.state.invoice = createDefaultInvoice(nextNum, prefs.defaultTemplate || 'classic');
+      this.syncFormFromState();
+      this.renderLineItemsEditor();
+      this.updatePreview();
+      await this.persistCurrentInvoice();
+      this.showToast(`Started new invoice ${nextNum}`, 'success');
     },
 
     openSavedModal() {
+      const modal = document.getElementById('savedInvoicesModal');
+      modal.classList.remove('hidden');
       document.getElementById('savedSearchInput').value = '';
       this.renderSavedInvoicesList('');
-      document.getElementById('savedInvoicesModal').classList.remove('hidden');
     },
 
     closeSavedModal() {
       document.getElementById('savedInvoicesModal').classList.add('hidden');
     },
 
-    renderSavedInvoicesList(query) {
+    renderSavedInvoicesList(query = '') {
       const listEl = document.getElementById('savedInvoicesList');
       listEl.innerHTML = '';
-      const q = (query || '').trim().toLowerCase();
+      const q = query.trim().toLowerCase();
 
       const filtered = this.state.savedInvoices.filter((inv) => {
         if (!q) return true;
@@ -1894,37 +2422,46 @@
           inv.client?.name,
           inv.client?.company,
           inv.company?.name
-        ].join(' ').toLowerCase();
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
         return haystack.includes(q);
       });
 
       if (filtered.length === 0) {
-        const empty = DOM.el('p', 'helper-hint', q ? 'No matching saved invoices found.' : 'No saved invoices yet.');
-        empty.style.textAlign = 'center';
-        empty.style.padding = '24px';
-        listEl.appendChild(empty);
+        listEl.appendChild(
+          DOM.el('div', 'empty-saved-state', q ? 'No matching saved invoices found.' : 'No saved invoices yet. Your work autosaves automatically.')
+        );
         return;
       }
 
       filtered.forEach((inv) => {
         const calc = CalculationEngine.calculate(inv);
         const isCurrent = inv.id === this.state.invoice.id;
-        const card = DOM.el('div', `saved-item-card ${isCurrent ? 'current' : ''}`);
 
-        const meta = DOM.el('div', 'saved-item-meta');
-        const clientLabel = inv.client?.company || inv.client?.name || 'No Client Specified';
-        const titleText = `${inv.invoice?.number || 'Untitled'} — ${clientLabel}${isCurrent ? ' (Active)' : ''}`;
-        meta.appendChild(DOM.el('h4', '', titleText));
-
-        const subText = `Date: ${inv.invoice?.issueDate || 'N/A'} • Total: ${CalculationEngine.formatCurrency(calc.grandTotal, calc.currency)}`;
-        meta.appendChild(DOM.el('p', '', subText));
+        const row = DOM.el('div', `saved-item-row ${isCurrent ? 'active-record' : ''}`);
+        const info = DOM.el('div', 'saved-item-info');
+        const title = DOM.el(
+          'div',
+          'saved-item-title',
+          `${inv.invoice?.number || 'Untitled'}${isCurrent ? ' (Active)' : ''}`
+        );
+        const clientLabel = inv.client?.company || inv.client?.name || 'No client specified';
+        const sub = DOM.el(
+          'div',
+          'saved-item-sub',
+          `${clientLabel} • ${DOM.formatDate(inv.invoice?.issueDate) || 'No date'} • ${CalculationEngine.formatCurrency(calc.grandTotal, calc.currency)}`
+        );
+        info.append(title, sub);
 
         const actions = DOM.el('div', 'saved-item-actions');
 
         const loadBtn = DOM.el('button', 'btn btn-primary btn-xs', 'Open');
         loadBtn.type = 'button';
         loadBtn.addEventListener('click', () => {
-          this.state.invoice = JSON.parse(JSON.stringify(inv));
+          this.state.invoice = this.normalizeInvoiceSchema(JSON.parse(JSON.stringify(inv)));
+          this.state.userHasEdited = false;
           StorageEngine.savePrefs({ lastInvoiceId: inv.id });
           this.syncFormFromState();
           this.renderLineItemsEditor();
@@ -1936,34 +2473,32 @@
 
         const renameBtn = DOM.el('button', 'btn btn-secondary btn-xs', 'Rename');
         renameBtn.type = 'button';
-        renameBtn.addEventListener('click', () => {
-          this.openConfirmDialog({
+        renameBtn.addEventListener('click', async () => {
+          const newNum = await this.openConfirmDialog({
             title: 'Rename Invoice Number',
-            message: 'Enter a new invoice number:',
+            message: 'Enter a new invoice number or label for this record:',
             promptValue: inv.invoice?.number || '',
-            okLabel: 'Save',
-            onConfirm: async (newVal) => {
-              const trimmed = (newVal || '').trim();
-              if (!trimmed) return;
-              inv.invoice.number = trimmed;
-              await StorageEngine.saveInvoice(inv);
-              if (inv.id === this.state.invoice.id) {
-                this.state.invoice.invoice.number = trimmed;
-                this.syncFormFromState();
-                this.updatePreview();
-              }
-              this.state.savedInvoices = await StorageEngine.getAllInvoices();
-              this.renderSavedInvoicesList(document.getElementById('savedSearchInput').value);
-              this.showToast('Invoice renamed.', 'success');
-            }
+            promptLabel: 'Invoice Number',
+            confirmText: 'Save Name'
           });
+          if (!newNum || !newNum.trim()) return;
+          inv.invoice.number = newNum.trim();
+          await StorageEngine.saveInvoice(inv);
+          if (inv.id === this.state.invoice.id) {
+            this.state.invoice.invoice.number = newNum.trim();
+            this.syncFormFromState();
+            this.updatePreview();
+          }
+          this.state.savedInvoices = await StorageEngine.getAllInvoices();
+          this.renderSavedInvoicesList(document.getElementById('savedSearchInput').value);
+          this.showToast('Invoice renamed.', 'success');
         });
 
         const dupBtn = DOM.el('button', 'btn btn-secondary btn-xs', 'Duplicate');
         dupBtn.type = 'button';
         dupBtn.addEventListener('click', async () => {
           const copy = JSON.parse(JSON.stringify(inv));
-          copy.id = generateUUID();
+          copy.id = generateId('inv');
           copy.invoice.number = this.generateNextInvoiceNumber();
           copy.createdAt = new Date().toISOString();
           await StorageEngine.saveInvoice(copy);
@@ -1975,119 +2510,91 @@
 
         const delBtn = DOM.el('button', 'btn btn-ghost-danger btn-xs', 'Delete');
         delBtn.type = 'button';
-        delBtn.addEventListener('click', () => {
-          this.openConfirmDialog({
-            title: 'Delete Invoice',
-            message: `Permanently delete invoice "${inv.invoice?.number || 'Untitled'}" from local browser storage?`,
-            okLabel: 'Delete',
-            onConfirm: async () => {
-              await StorageEngine.deleteInvoice(inv.id);
-              this.state.savedInvoices = await StorageEngine.getAllInvoices();
-              this.updateSavedCountBadge();
-              if (inv.id === this.state.invoice.id) {
-                this.state.invoice = createDefaultInvoice(this.generateNextInvoiceNumber(), this.state.invoice.design.template);
-                this.syncFormFromState();
-                this.renderLineItemsEditor();
-                this.updatePreview();
-              }
-              this.renderSavedInvoicesList(document.getElementById('savedSearchInput').value);
-              this.showToast('Invoice deleted.', 'success');
-            }
+        delBtn.addEventListener('click', async () => {
+          const ok = await this.openConfirmDialog({
+            title: 'Delete Saved Invoice',
+            message: `Permanently delete "${inv.invoice?.number || 'this invoice'}" from your browser? This cannot be undone.`,
+            confirmText: 'Delete',
+            danger: true
           });
+          if (!ok) return;
+          await StorageEngine.deleteInvoice(inv.id);
+          this.state.savedInvoices = await StorageEngine.getAllInvoices();
+          this.updateSavedCountBadge();
+          this.renderSavedInvoicesList(document.getElementById('savedSearchInput').value);
+          this.showToast('Invoice deleted.', 'info');
         });
 
         actions.append(loadBtn, renameBtn, dupBtn, delBtn);
-        card.append(meta, actions);
-        listEl.appendChild(card);
+        row.append(info, actions);
+        listEl.appendChild(row);
       });
     },
 
-    /* ---------------- Export Actions ---------------- */
-    async handleExport(type) {
-      if (this.state.isExporting) return;
-      this.state.isExporting = true;
+    /* ---------------- Custom Accessible Confirmation / Prompt Modal ---------------- */
+    _confirmResolver: null,
 
-      const pdfBtn = document.getElementById('btnDownloadPdf');
-      const jpgBtn = document.getElementById('btnDownloadJpg');
-      pdfBtn.disabled = true;
-      jpgBtn.disabled = true;
+    openConfirmDialog({ title, message, promptValue = null, promptLabel = '', confirmText = 'Confirm', danger = false }) {
+      return new Promise((resolve) => {
+        this._confirmResolver = resolve;
+        const modal = document.getElementById('confirmModal');
+        document.getElementById('confirmModalTitle').textContent = title;
+        document.getElementById('confirmModalMessage').textContent = message;
 
-      try {
-        const calc = CalculationEngine.calculate(this.state.invoice);
-        if (type === 'pdf') {
-          this.showToast('Generating multi-page A4 PDF...', 'info');
-          await ExportEngine.downloadPDF(this.state.invoice, calc);
-          this.showToast('PDF downloaded successfully.', 'success');
+        const promptWrap = document.getElementById('confirmPromptWrapper');
+        const promptInput = document.getElementById('confirmPromptInput');
+        if (promptValue !== null) {
+          promptWrap.classList.remove('hidden');
+          document.getElementById('confirmPromptLabel').textContent = promptLabel;
+          promptInput.value = promptValue;
         } else {
-          this.showToast('Rendering high-resolution A4 JPG...', 'info');
-          const count = await ExportEngine.downloadJPG(this.state.invoice, calc);
-          this.showToast(
-            count > 1 ? `Exported ${count} A4 JPG pages.` : 'JPG downloaded successfully.',
-            'success'
-          );
+          promptWrap.classList.add('hidden');
         }
-      } catch (err) {
-        this.showToast(err.message || 'Document export failed.', 'error');
-      } finally {
-        this.state.isExporting = false;
-        pdfBtn.disabled = false;
-        jpgBtn.disabled = false;
+
+        const okBtn = document.getElementById('btnConfirmOk');
+        okBtn.textContent = confirmText;
+        okBtn.className = danger ? 'btn btn-ghost-danger' : 'btn btn-primary';
+
+        const cleanupAndResolve = (val) => {
+          modal.classList.add('hidden');
+          this._confirmResolver = null;
+          resolve(val);
+        };
+
+        okBtn.onclick = () => cleanupAndResolve(promptValue !== null ? promptInput.value : true);
+        document.getElementById('btnConfirmCancel').onclick = () => cleanupAndResolve(null);
+        document.getElementById('btnCloseConfirmModal').onclick = () => cleanupAndResolve(null);
+
+        modal.classList.remove('hidden');
+        if (promptValue !== null) promptInput.focus();
+      });
+    },
+
+    closeConfirmModal(val) {
+      if (this._confirmResolver) {
+        const res = this._confirmResolver;
+        this._confirmResolver = null;
+        document.getElementById('confirmModal').classList.add('hidden');
+        res(val);
       }
     },
 
-    /* ---------------- Accessible Custom Dialog & Toasts ---------------- */
-    openConfirmDialog({ title, message, promptValue = null, okLabel = 'Confirm', onConfirm }) {
-      const modal = document.getElementById('confirmModal');
-      document.getElementById('confirmModalTitle').textContent = title;
-      document.getElementById('confirmModalMessage').textContent = message;
-
-      const promptWrap = document.getElementById('confirmPromptWrapper');
-      const promptInput = document.getElementById('confirmPromptInput');
-      if (promptValue !== null) {
-        promptWrap.classList.remove('hidden');
-        promptInput.value = promptValue;
-      } else {
-        promptWrap.classList.add('hidden');
-      }
-
-      const okBtn = document.getElementById('btnConfirmOk');
-      const cancelBtn = document.getElementById('btnConfirmCancel');
-      const closeBtn = document.getElementById('btnCloseConfirmModal');
-      okBtn.textContent = okLabel;
-
-      const cleanup = () => {
-        modal.classList.add('hidden');
-        okBtn.onclick = null;
-        cancelBtn.onclick = null;
-        closeBtn.onclick = null;
-      };
-
-      okBtn.onclick = async () => {
-        const val = promptValue !== null ? promptInput.value : true;
-        cleanup();
-        if (onConfirm) await onConfirm(val);
-      };
-      cancelBtn.onclick = cleanup;
-      closeBtn.onclick = cleanup;
-
-      modal.classList.remove('hidden');
-      if (promptValue !== null) promptInput.focus();
-      else okBtn.focus();
-    },
-
-    showToast(message, variant = 'info') {
+    /* ---------------- Toast Notifications ---------------- */
+    showToast(message, type = 'info') {
       const container = document.getElementById('toastContainer');
-      const toast = DOM.el('div', `toast toast-${variant}`, message);
+      const toast = DOM.el('div', `toast toast-${type}`, message);
       container.appendChild(toast);
       setTimeout(() => {
         toast.style.opacity = '0';
         toast.style.transition = 'opacity 0.25s ease';
         setTimeout(() => toast.remove(), 260);
-      }, 3400);
+      }, 3600);
     }
   };
 
-  window.addEventListener('DOMContentLoaded', () => {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => AppController.init());
+  } else {
     AppController.init();
-  });
+  }
 })();

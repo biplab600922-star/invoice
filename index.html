@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NOXZOR Invoice Studio</title>
+  <title>Invoice Studio — Client-Side Invoice Generator</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
@@ -466,42 +466,80 @@
         </details>
 
         <!-- 7. PAYMENT INFORMATION -->
-        <details class="editor-card">
+        <details class="editor-card" open>
           <summary class="card-summary">
-            <span class="card-title">7. Payment Information</span>
+            <span class="card-title">7. Payment Method &amp; Status</span>
             <span class="chevron" aria-hidden="true"></span>
           </summary>
           <div class="card-body">
-            <p class="helper-hint">Only filled fields are rendered on the invoice.</p>
+            <p class="helper-hint">Select a payment method and record any amount paid. Empty optional fields are hidden automatically.</p>
             <div class="form-grid">
               <div class="field">
                 <label for="payMethod">Payment Method</label>
-                <input type="text" id="payMethod" data-path="payment.method" placeholder="Bank Transfer / UPI / Card" />
+                <select id="payMethod" data-path="payment.method">
+                  <option value="">-- Select Payment Method --</option>
+                  <option value="Cash">Cash</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Credit Card">Credit Card</option>
+                  <option value="Debit Card">Debit Card</option>
+                  <option value="Cheque">Cheque</option>
+                  <option value="PayPal">PayPal</option>
+                  <option value="Other">Other</option>
+                </select>
               </div>
               <div class="field">
+                <label for="payAmountPaid">Amount Paid</label>
+                <input type="number" id="payAmountPaid" data-path="payment.amountPaid" min="0" step="any" placeholder="0.00" />
+              </div>
+
+              <div class="field col-span-2 hidden" id="payCustomMethodWrap">
+                <label for="payCustomMethod">Custom Payment Method Name</label>
+                <input type="text" id="payCustomMethod" data-path="payment.customMethod" placeholder="e.g., Wire Transfer / Crypto / Wallet" />
+              </div>
+
+              <div class="field col-span-2">
+                <div class="payment-status-bar">
+                  <span class="field-label">Calculated Payment Status:</span>
+                  <span id="editorPaymentStatusBadge" class="pay-status-pill status-unpaid">Unpaid</span>
+                  <span id="editorBalanceDueText" class="balance-due-hint"></span>
+                </div>
+              </div>
+
+              <!-- Bank Transfer Fields -->
+              <div class="field pay-group-bank">
                 <label for="payBank">Bank Name</label>
                 <input type="text" id="payBank" data-path="payment.bankName" placeholder="e.g., HDFC Bank" />
               </div>
-              <div class="field">
+              <div class="field pay-group-bank">
                 <label for="payHolder">Account Holder Name</label>
                 <input type="text" id="payHolder" data-path="payment.accountHolder" placeholder="Studio North Pvt. Ltd." />
               </div>
-              <div class="field">
+              <div class="field pay-group-bank">
                 <label for="payAccount">Account Number</label>
                 <input type="text" id="payAccount" data-path="payment.accountNumber" placeholder="50200012345678" />
               </div>
-              <div class="field">
+              <div class="field pay-group-bank">
                 <label for="payIfsc">IFSC / Routing Code</label>
                 <input type="text" id="payIfsc" data-path="payment.ifsc" placeholder="HDFC0001234" />
               </div>
-              <div class="field">
+              <div class="field pay-group-bank">
                 <label for="paySwift">SWIFT / BIC</label>
                 <input type="text" id="paySwift" data-path="payment.swift" placeholder="HDFCINBB" />
               </div>
-              <div class="field col-span-2">
-                <label for="payUpi">UPI ID / Payment Link</label>
+
+              <!-- UPI Field -->
+              <div class="field pay-group-upi">
+                <label for="payUpi">UPI ID</label>
                 <input type="text" id="payUpi" data-path="payment.upi" placeholder="studionorth@okhdfcbank" />
               </div>
+
+              <!-- Reference / Cheque / PayPal ID -->
+              <div class="field col-span-2 pay-group-ref">
+                <label for="payReference" id="payReferenceLabel">Transaction / Cheque / PayPal ID</label>
+                <input type="text" id="payReference" data-path="payment.reference" placeholder="Optional reference, cheque #, or PayPal email" />
+              </div>
+
               <div class="field col-span-2">
                 <label for="payInstructions">Payment Instructions</label>
                 <textarea id="payInstructions" data-path="payment.instructions" rows="2" placeholder="Please quote the invoice number in payment reference."></textarea>

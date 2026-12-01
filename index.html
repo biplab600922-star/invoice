@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NOXZOR Invoice Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <!-- Client-side libraries for crisp PDF & JPG document export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <!-- TOP NAVIGATION BAR -->
+  <header class="app-header no-print" role="banner">
+    <div class="header-left">
+      <div class="brand-logo" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14 2 14 8 20 8"></polyline>
+          <line x1="8" y1="13" x2="16" y2="13"></line>
+          <line x1="8" y1="17" x2="13" y2="17"></line>
+        </svg>
+      </div>
+      <div class="brand-meta">
+        <h1 class="app-title">Invoice Studio</h1>
+        <span id="saveStatusBadge" class="save-badge status-saved" role="status" aria-live="polite">
+          <span class="status-dot"></span>
+          <span id="saveStatusText">Saved locally</span>
+        </span>
+      </div>
+    </div>
+
+    <!-- Mobile View Switcher -->
+    <div class="mobile-view-tabs" role="tablist" aria-label="Workspace View">
+      <button type="button" id="tabEditorBtn" class="mobile-tab active" role="tab" aria-selected="true" data-view="editor">Editor</button>
+      <button type="button" id="tabPreviewBtn" class="mobile-tab" role="tab" aria-selected="false" data-view="preview">Preview</button>
+    </div>
+
+    <nav class="header-actions" aria-label="Primary Actions">
+      <button type="button" id="btnNewInvoice" class="btn btn-secondary" title="Create a new blank invoice">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        <span>New</span>
+      </button>
+      <button type="button" id="btnSavedInvoices" class="btn btn-secondary" title="Manage locally saved invoices">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+        <span>Saved (<span id="savedCountBadge">0</span>)</span>
+      </button>
+      <div class="action-divider"></div>
+      <button type="button" id="btnPrint" class="btn btn-secondary" title="Print invoice directly">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+        <span class="hide-sm">Print</span>
+      </button>
+      <button type="button" id="btnDownloadJpg" class="btn btn-secondary" title="Export A4 JPG image(s)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+        <span>JPG</span>
+      </button>
+      <button type="button" id="btnDownloadPdf" class="btn btn-primary" title="Download multi-page A4 PDF">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        <span>Download PDF</span>
+      </button>
+    </nav>
+  </header>
+
+  <!-- MAIN WORKSPACE -->
+  <main class="workspace" id="workspaceRoot" data-mobile-view="editor">
+    <!-- LEFT PANEL: INVOICE EDITOR -->
+    <section class="editor-pane no-print" aria-label="Invoice Editor">
+      <!-- Visual Template Selector -->
+      <div class="template-bar">
+        <div class="template-bar-header">
+          <span class="section-eyebrow">Invoice Template</span>
+          <span class="privacy-pill" title="All data stays strictly inside your browser's IndexedDB & LocalStorage">Local &amp; Private</span>
+        </div>
+        <div class="template-cards" role="radiogroup" aria-label="Select Invoice Template">
+          <!-- Classic Template Thumbnail -->
+          <button type="button" class="template-card active" data-template="classic" role="radio" aria-checked="true">
+            <div class="thumb thumb-classic" aria-hidden="true">
+              <div class="th-top">
+                <div class="th-logo"></div>
+                <div class="th-title">INVOICE</div>
+              </div>
+              <div class="th-bar"></div>
+              <div class="th-grid">
+                <div></div>
+                <div></div>
+              </div>
+              <div class="th-table">
+                <div class="th-thead"></div>
+                <div class="th-trow"></div>
+                <div class="th-trow alt"></div>
+              </div>
+              <div class="th-total"></div>
+            </div>
+            <div class="template-card-label">
+              <span class="tpl-name">Classic</span>
+              <span class="tpl-check">✓</span>
+            </div>
+          </button>
+
+          <!-- Modern Template Thumbnail -->
+          <button type="button" class="template-card" data-template="modern" role="radio" aria-checked="false">
+            <div class="thumb thumb-modern" aria-hidden="true">
+              <div class="th-accent-band"></div>
+              <div class="th-top">
+                <div class="th-title-big">Invoice</div>
+                <div class="th-badge"></div>
+              </div>
+              <div class="th-cards">
+                <div></div>
+                <div></div>
+              </div>
+              <div class="th-table">
+                <div class="th-thead-soft"></div>
+                <div class="th-trow"></div>
+              </div>
+              <div class="th-total-pill"></div>
+            </div>
+            <div class="template-card-label">
+              <span class="tpl-name">Modern</span>
+              <span class="tpl-check">✓</span>
+            </div>
+          </button>
+
+          <!-- Minimal Template Thumbnail -->
+          <button type="button" class="template-card" data-template="minimal" role="radio" aria-checked="false">
+            <div class="thumb thumb-minimal" aria-hidden="true">
+              <div class="th-min-head">
+                <div class="th-min-dot"></div>
+                <div class="th-min-inv">INVOICE</div>
+              </div>
+              <div class="th-min-line"></div>
+              <div class="th-grid">
+                <div></div>
+                <div></div>
+              </div>
+              <div class="th-table">
+                <div class="th-trow"></div>
+                <div class="th-trow"></div>
+              </div>
+              <div class="th-min-total"></div>
+            </div>
+            <div class="template-card-label">
+              <span class="tpl-name">Minimal</span>
+              <span class="tpl-check">✓</span>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      <div class="editor-scroll" id="editorScroll">
+        <!-- 1. DESIGN & BRANDING -->
+        <details class="editor-card" open>
+          <summary class="card-summary">
+            <span class="card-title">1. Branding &amp; Accent Color</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="card-body">
+            <div class="logo-uploader-row">
+              <div class="logo-dropzone" id="logoDropzone" tabindex="0" role="button" aria-label="Upload PNG company logo">
+                <img id="editorLogoPreview" class="editor-logo-img hidden" alt="Company Logo Preview" />
+                <div id="editorLogoPlaceholder" class="logo-placeholder">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                  <span>Upload PNG Logo</span>
+                  <small>Transparent PNG up to 5 MB</small>
+                </div>
+                <input type="file" id="logoFileInput" accept="image/png" class="sr-only" />
+              </div>
+              <div class="logo-controls">
+                <div class="btn-row">
+                  <button type="button" id="btnUploadLogo" class="btn btn-secondary btn-sm">Choose PNG</button>
+                  <button type="button" id="btnRemoveLogo" class="btn btn-ghost-danger btn-sm hidden">Remove</button>
+                </div>
+                <div id="logoErrorMsg" class="inline-error hidden" role="alert"></div>
+
+                <div class="color-control-group">
+                  <label for="accentColorPicker" class="field-label">Document Accent Color</label>
+                  <div class="color-picker-row">
+                    <input type="color" id="accentColorPicker" value="#2563EB" aria-label="Select accent color" />
+                    <code id="accentHexDisplay" class="hex-code">#2563EB</code>
+                    <span id="colorModeBadge" class="mode-tag">Default</span>
+                    <button type="button" id="btnResetAutoColor" class="btn btn-secondary btn-xs" title="Reset to extracted logo color or default">Auto</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 2. COMPANY INFORMATION -->
+        <details class="editor-card" open>
+          <summary class="card-summary">
+            <span class="card-title">2. Your Company Information</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="card-body">
+            <div class="form-grid">
+              <div class="field col-span-2">
+                <label for="companyName">Company / Business Name <span class="req">*</span></label>
+                <input type="text" id="companyName" data-path="company.name" placeholder="e.g., Studio North Consulting Pvt. Ltd." />
+              </div>
+              <div class="field col-span-2">
+                <label for="companyAddress">Street Address</label>
+                <input type="text" id="companyAddress" data-path="company.address" placeholder="e.g., 42 MG Road, Suite 300" />
+              </div>
+              <div class="field">
+                <label for="companyCity">City</label>
+                <input type="text" id="companyCity" data-path="company.city" placeholder="Bengaluru" />
+              </div>
+              <div class="field">
+                <label for="companyState">State / Province</label>
+                <input type="text" id="companyState" data-path="company.state" placeholder="Karnataka" />
+              </div>
+              <div class="field">
+                <label for="companyPostal">Postal Code</label>
+                <input type="text" id="companyPostal" data-path="company.postalCode" placeholder="560001" />
+              </div>
+              <div class="field">
+                <label for="companyCountry">Country</label>
+                <input type="text" id="companyCountry" data-path="company.country" placeholder="India" />
+              </div>
+              <div class="field">
+                <label for="companyPhone">Phone</label>
+                <input type="tel" id="companyPhone" data-path="company.phone" placeholder="+91 98765 43210" />
+              </div>
+              <div class="field">
+                <label for="companyEmail">Email</label>
+                <input type="email" id="companyEmail" data-path="company.email" placeholder="billing@company.com" />
+              </div>
+              <div class="field">
+                <label for="companyWebsite">Website</label>
+                <input type="text" id="companyWebsite" data-path="company.website" placeholder="www.company.com" />
+              </div>
+              <div class="field">
+                <label for="companyTax">Tax ID / GSTIN</label>
+                <input type="text" id="companyTax" data-path="company.taxNumber" placeholder="29ABCDE1234F1Z5" />
+              </div>
+              <div class="field">
+                <label for="companyReg">Business Reg. No.</label>
+                <input type="text" id="companyReg" data-path="company.registrationNumber" placeholder="CIN / Reg. Number" />
+              </div>
+              <div class="field">
+                <label for="companyExtra">Additional Info</label>
+                <input type="text" id="companyExtra" data-path="company.extra" placeholder="Optional header note" />
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 3. CLIENT INFORMATION -->
+        <details class="editor-card" open>
+          <summary class="card-summary">
+            <span class="card-title">3. Client Information (Bill To)</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="card-body">
+            <div class="form-grid">
+              <div class="field">
+                <label for="clientName">Client Contact Name</label>
+                <input type="text" id="clientName" data-path="client.name" placeholder="e.g., Aarav Sharma" />
+              </div>
+              <div class="field">
+                <label for="clientCompany">Client Company</label>
+                <input type="text" id="clientCompany" data-path="client.company" placeholder="e.g., Horizon Ventures" />
+              </div>
+              <div class="field col-span-2">
+                <label for="clientAddress">Street Address</label>
+                <input type="text" id="clientAddress" data-path="client.address" placeholder="e.g., 18 Park Street" />
+              </div>
+              <div class="field">
+                <label for="clientCity">City</label>
+                <input type="text" id="clientCity" data-path="client.city" placeholder="Mumbai" />
+              </div>
+              <div class="field">
+                <label for="clientState">State / Province</label>
+                <input type="text" id="clientState" data-path="client.state" placeholder="Maharashtra" />
+              </div>
+              <div class="field">
+                <label for="clientPostal">Postal Code</label>
+                <input type="text" id="clientPostal" data-path="client.postalCode" placeholder="400001" />
+              </div>
+              <div class="field">
+                <label for="clientCountry">Country</label>
+                <input type="text" id="clientCountry" data-path="client.country" placeholder="India" />
+              </div>
+              <div class="field">
+                <label for="clientPhone">Phone</label>
+                <input type="tel" id="clientPhone" data-path="client.phone" placeholder="+91 91234 56789" />
+              </div>
+              <div class="field">
+                <label for="clientEmail">Email</label>
+                <input type="email" id="clientEmail" data-path="client.email" placeholder="accounts@client.com" />
+              </div>
+              <div class="field">
+                <label for="clientTax">Client Tax ID / GSTIN</label>
+                <input type="text" id="clientTax" data-path="client.taxNumber" placeholder="27XYZAB9876C1Z2" />
+              </div>
+              <div class="field">
+                <label for="clientExtra">Additional Client Info</label>
+                <input type="text" id="clientExtra" data-path="client.extra" placeholder="Department / Attn" />
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 4. INVOICE DETAILS -->
+        <details class="editor-card" open>
+          <summary class="card-summary">
+            <span class="card-title">4. Invoice Details &amp; Currency</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="card-body">
+            <div class="form-grid">
+              <div class="field">
+                <label for="invoiceNumber">Invoice Number <span class="req">*</span></label>
+                <input type="text" id="invoiceNumber" data-path="invoice.number" placeholder="INV-2026-001" />
+                <div id="duplicateInvoiceWarning" class="inline-warning hidden" role="alert">
+                  Duplicate invoice number detected in saved invoices.
+                </div>
+              </div>
+              <div class="field">
+                <label for="invoiceCurrency">Currency</label>
+                <select id="invoiceCurrency" data-path="invoice.currency">
+                  <option value="INR">INR (₹) — Indian Rupee</option>
+                  <option value="USD">USD ($) — US Dollar</option>
+                  <option value="EUR">EUR (€) — Euro</option>
+                  <option value="GBP">GBP (£) — British Pound</option>
+                  <option value="AED">AED — UAE Dirham</option>
+                  <option value="CAD">CAD ($) — Canadian Dollar</option>
+                  <option value="AUD">AUD ($) — Australian Dollar</option>
+                  <option value="SGD">SGD ($) — Singapore Dollar</option>
+                  <option value="JPY">JPY (¥) — Japanese Yen</option>
+                  <option value="BDT">BDT (৳) — Bangladeshi Taka</option>
+                  <option value="NPR">NPR — Nepalese Rupee</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="issueDate">Issue Date</label>
+                <input type="date" id="issueDate" data-path="invoice.issueDate" />
+              </div>
+              <div class="field">
+                <label for="dueDate">Due Date (Optional)</label>
+                <input type="date" id="dueDate" data-path="invoice.dueDate" />
+              </div>
+              <div class="field">
+                <label for="invoiceType">Document Label</label>
+                <input type="text" id="invoiceType" data-path="invoice.type" placeholder="INVOICE (or TAX INVOICE)" />
+              </div>
+              <div class="field">
+                <label for="poNumber">PO Number</label>
+                <input type="text" id="poNumber" data-path="invoice.purchaseOrder" placeholder="Optional" />
+              </div>
+              <div class="field">
+                <label for="refNumber">Reference Number</label>
+                <input type="text" id="refNumber" data-path="invoice.reference" placeholder="Optional" />
+              </div>
+              <div class="field">
+                <label for="deliveryDate">Delivery / Supply Date</label>
+                <input type="date" id="deliveryDate" data-path="invoice.deliveryDate" />
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 5. LINE ITEMS -->
+        <details class="editor-card" open>
+          <summary class="card-summary">
+            <span class="card-title">5. Line Items</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="card-body">
+            <div class="tax-mode-bar">
+              <label for="taxModeSelect" class="field-label">Pricing Tax Mode:</label>
+              <select id="taxModeSelect" data-path="taxSettings.mode" class="select-compact">
+                <option value="exclusive">Tax Exclusive (Tax added on top)</option>
+                <option value="inclusive">Tax Inclusive (Tax extracted from price)</option>
+              </select>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="taxSummaryToggle" data-path="taxSettings.taxSummaryEnabled" checked />
+                <span>Show Tax Breakdown</span>
+              </label>
+            </div>
+
+            <div id="lineItemsContainer" class="line-items-list"></div>
+
+            <div id="itemValidationBanner" class="inline-error hidden" role="alert"></div>
+
+            <button type="button" id="btnAddItem" class="btn btn-secondary btn-full">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+              <span>Add Line Item</span>
+            </button>
+          </div>
+        </details>
+
+        <!-- 6. INVOICE DISCOUNT & ADDITIONAL CHARGES -->
+        <details class="editor-card">
+          <summary class="card-summary">
+            <span class="card-title">6. Invoice Discount &amp; Additional Charges</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="card-body">
+            <!-- Invoice-level discount -->
+            <div class="sub-block">
+              <label class="checkbox-inline strong">
+                <input type="checkbox" id="invDiscountEnabled" data-path="discount.enabled" />
+                <span>Apply Invoice-Level Discount</span>
+              </label>
+              <div id="invDiscountFields" class="form-grid mt-2 hidden">
+                <div class="field">
+                  <label for="invDiscountType">Discount Type</label>
+                  <select id="invDiscountType" data-path="discount.type">
+                    <option value="percentage">Percentage (%)</option>
+                    <option value="fixed">Fixed Amount</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="invDiscountValue">Discount Value</label>
+                  <input type="number" id="invDiscountValue" data-path="discount.value" min="0" step="any" placeholder="0" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Shipping -->
+            <div class="sub-block">
+              <label class="checkbox-inline strong">
+                <input type="checkbox" id="shippingEnabled" data-path="charges.shipping.enabled" />
+                <span>Shipping / Delivery Charge</span>
+              </label>
+              <div id="shippingFields" class="form-grid mt-2 hidden">
+                <div class="field">
+                  <label for="shippingAmount">Shipping Amount</label>
+                  <input type="number" id="shippingAmount" data-path="charges.shipping.amount" min="0" step="any" placeholder="0.00" />
+                </div>
+                <div class="field">
+                  <label for="shippingTaxRate">Shipping Tax % (Optional)</label>
+                  <input type="number" id="shippingTaxRate" data-path="charges.shipping.taxRate" min="0" max="100" step="any" placeholder="0" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Other / Handling Charge -->
+            <div class="sub-block">
+              <label class="checkbox-inline strong">
+                <input type="checkbox" id="otherChargeEnabled" data-path="charges.other.enabled" />
+                <span>Handling / Additional Charge</span>
+              </label>
+              <div id="otherChargeFields" class="form-grid mt-2 hidden">
+                <div class="field col-span-2">
+                  <label for="otherChargeLabel">Charge Label</label>
+                  <input type="text" id="otherChargeLabel" data-path="charges.other.label" placeholder="e.g., Packaging & Handling" />
+                </div>
+                <div class="field">
+                  <label for="otherChargeAmount">Amount</label>
+                  <input type="number" id="otherChargeAmount" data-path="charges.other.amount" min="0" step="any" placeholder="0.00" />
+                </div>
+                <div class="field">
+                  <label for="otherChargeTaxRate">Tax % (Optional)</label>
+                  <input type="number" id="otherChargeTaxRate" data-path="charges.other.taxRate" min="0" max="100" step="any" placeholder="0" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 7. PAYMENT INFORMATION -->
+        <details class="editor-card">
+          <summary class="card-summary">
+            <span class="card-title">7. Payment Information</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="card-body">
+            <p class="helper-hint">Only filled fields are rendered on the invoice.</p>
+            <div class="form-grid">
+              <div class="field">
+                <label for="payMethod">Payment Method</label>
+                <input type="text" id="payMethod" data-path="payment.method" placeholder="Bank Transfer / UPI / Card" />
+              </div>
+              <div class="field">
+                <label for="payBank">Bank Name</label>
+                <input type="text" id="payBank" data-path="payment.bankName" placeholder="e.g., HDFC Bank" />
+              </div>
+              <div class="field">
+                <label for="payHolder">Account Holder Name</label>
+                <input type="text" id="payHolder" data-path="payment.accountHolder" placeholder="Studio North Pvt. Ltd." />
+              </div>
+              <div class="field">
+                <label for="payAccount">Account Number</label>
+                <input type="text" id="payAccount" data-path="payment.accountNumber" placeholder="50200012345678" />
+              </div>
+              <div class="field">
+                <label for="payIfsc">IFSC / Routing Code</label>
+                <input type="text" id="payIfsc" data-path="payment.ifsc" placeholder="HDFC0001234" />
+              </div>
+              <div class="field">
+                <label for="paySwift">SWIFT / BIC</label>
+                <input type="text" id="paySwift" data-path="payment.swift" placeholder="HDFCINBB" />
+              </div>
+              <div class="field col-span-2">
+                <label for="payUpi">UPI ID / Payment Link</label>
+                <input type="text" id="payUpi" data-path="payment.upi" placeholder="studionorth@okhdfcbank" />
+              </div>
+              <div class="field col-span-2">
+                <label for="payInstructions">Payment Instructions</label>
+                <textarea id="payInstructions" data-path="payment.instructions" rows="2" placeholder="Please quote the invoice number in payment reference."></textarea>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 8. NOTES & TERMS -->
+        <details class="editor-card">
+          <summary class="card-summary">
+            <span class="card-title">8. Notes, Terms &amp; Footer</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="card-body">
+            <div class="form-grid">
+              <div class="field col-span-2">
+                <label for="invoiceNotes">Customer Notes</label>
+                <textarea id="invoiceNotes" data-path="notes" rows="2" placeholder="Thank you for your business!"></textarea>
+              </div>
+              <div class="field col-span-2">
+                <label for="invoiceTerms">Terms &amp; Conditions</label>
+                <textarea id="invoiceTerms" data-path="terms" rows="3" placeholder="Payment is due within 15 days of invoice date."></textarea>
+              </div>
+              <div class="field col-span-2">
+                <label for="invoiceFooterText">Optional Footer Note</label>
+                <input type="text" id="invoiceFooterText" data-path="footerText" placeholder="e.g., This is a computer-generated invoice." />
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <footer class="editor-legal-note">
+          Invoice Studio stores all invoices, client data, and logos locally in your browser (IndexedDB). No data is sent to any server.
+        </footer>
+      </div>
+    </section>
+
+    <!-- RIGHT PANEL: LIVE A4 DOCUMENT PREVIEW -->
+    <section class="preview-pane" aria-label="Live Invoice Preview">
+      <div class="preview-toolbar no-print">
+        <div class="preview-info">
+          <span class="preview-label">Live A4 Preview</span>
+          <span id="previewMetaSummary" class="preview-sub">A4 • 210 × 297 mm</span>
+        </div>
+        <div class="zoom-controls">
+          <button type="button" id="btnZoomOut" class="btn btn-secondary btn-xs" title="Zoom Out" aria-label="Zoom out">−</button>
+          <span id="zoomLevelText" class="zoom-text">100%</span>
+          <button type="button" id="btnZoomIn" class="btn btn-secondary btn-xs" title="Zoom In" aria-label="Zoom in">+</button>
+          <button type="button" id="btnZoomFit" class="btn btn-secondary btn-xs" title="Fit to width">Fit</button>
+        </div>
+      </div>
+
+      <div class="preview-viewport" id="previewViewport">
+        <div class="preview-stage" id="previewStage">
+          <!-- Rendered A4 sheets appear here -->
+          <div id="liveInvoiceRenderTarget" class="invoice-document-container"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- DEDICATED OFFSCREEN EXPORT CONTAINER (Fixed A4 Dimensions) -->
+  <div id="exportSandbox" class="export-sandbox" aria-hidden="true"></div>
+
+  <!-- SAVED INVOICES MODAL -->
+  <div id="savedInvoicesModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="savedModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="savedModalTitle">Saved Invoices</h2>
+          <p class="modal-subtitle">Stored locally in your browser (IndexedDB). Not cloud-synced.</p>
+        </div>
+        <button type="button" id="btnCloseSavedModal" class="btn-icon" aria-label="Close modal">✕</button>
+      </div>
+      <div class="modal-toolbar">
+        <input type="search" id="savedSearchInput" placeholder="Search by invoice #, client name, or company..." aria-label="Search saved invoices" />
+        <button type="button" id="btnModalNewInvoice" class="btn btn-primary btn-sm">+ New Invoice</button>
+      </div>
+      <div id="savedInvoicesList" class="saved-list"></div>
+    </div>
+  </div>
+
+  <!-- CONFIRMATION / INPUT DIALOG MODAL -->
+  <div id="confirmModal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h2 id="confirmModalTitle">Confirm Action</h2>
+        <button type="button" id="btnCloseConfirmModal" class="btn-icon" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmModalMessage"></p>
+        <div id="confirmPromptWrapper" class="field mt-2 hidden">
+          <label id="confirmPromptLabel" for="confirmPromptInput">New Name / Number</label>
+          <input type="text" id="confirmPromptInput" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btnConfirmCancel" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="btnConfirmOk" class="btn btn-primary">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION CONTAINER -->
+  <div id="toastContainer" class="toast-container no-print" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

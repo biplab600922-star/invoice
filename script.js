@@ -157,11 +157,67 @@
         template: defaultTemplate, // 'classic' | 'modern' | 'minimal'
         accentColor: '#2563EB',
         extractedColor: null,
-        autoColor: true
+        autoColor: true,
+        pageLayout: 'a4-portrait' // 'a4-portrait' | 'a4-landscape' | 'letter-portrait' | 'letter-landscape'
       },
       createdAt: now,
       updatedAt: now
     };
+  }
+
+  const PAGE_LAYOUTS = {
+    'a4-portrait': {
+      key: 'a4-portrait',
+      label: 'A4 • 210 × 297 mm',
+      format: 'a4',
+      orientation: 'portrait',
+      cssSize: 'A4 portrait',
+      widthMm: 210,
+      heightMm: 297,
+      widthPx: 794,
+      heightPx: 1123,
+      paddingCss: '44px 46px 52px'
+    },
+    'a4-landscape': {
+      key: 'a4-landscape',
+      label: 'A4 Landscape • 297 × 210 mm',
+      format: 'a4',
+      orientation: 'landscape',
+      cssSize: 'A4 landscape',
+      widthMm: 297,
+      heightMm: 210,
+      widthPx: 1123,
+      heightPx: 794,
+      paddingCss: '34px 44px 44px'
+    },
+    'letter-portrait': {
+      key: 'letter-portrait',
+      label: 'Letter • 8.5 × 11 in',
+      format: 'letter',
+      orientation: 'portrait',
+      cssSize: 'letter portrait',
+      widthMm: 215.9,
+      heightMm: 279.4,
+      widthPx: 816,
+      heightPx: 1056,
+      paddingCss: '42px 46px 50px'
+    },
+    'letter-landscape': {
+      key: 'letter-landscape',
+      label: 'Letter Landscape • 11 × 8.5 in',
+      format: 'letter',
+      orientation: 'landscape',
+      cssSize: 'letter landscape',
+      widthMm: 279.4,
+      heightMm: 215.9,
+      widthPx: 1056,
+      heightPx: 816,
+      paddingCss: '34px 44px 44px'
+    }
+  };
+
+  function getPageLayoutSpec(layoutKey) {
+    return PAGE_LAYOUTS[layoutKey] || PAGE_LAYOUTS['a4-portrait'];
   }
 
   /**
@@ -1071,6 +1127,86 @@
       return container.childNodes.length > 0 ? container : null;
     },
 
+    buildBottomSectionBlocks(data, calc, palette) {
+      const blocks = [];
+      const p = data.payment || {};
+      const method = DOM.hasText(p.method) ? p.method.trim() : '';
+      const resolvedMethod = method === 'Other' && DOM.hasText(p.customMethod)
+        ? p.customMethod.trim()
+        : method;
+
+      const payEntries = [];
+      if (resolvedMethod) payEntries.push(['Payment Method', resolvedMethod]);
+      if (calc && calc.amountPaid > 0) {
+        payEntries.push(['Payment Status', calc.paymentStatus]);
+      }
+
+      const showBankFields = !method || method === 'Bank Transfer' || method === 'Other';
+      const showUpiField = !method || method === 'UPI' || method === 'Other';
+
+      if (showBankFields) {
+        if (DOM.hasText(p.bankName)) payEntries.push(['Bank Name', p.bankName.trim()]);
+        if (DOM.hasText(p.accountHolder)) payEntries.push(['Account Holder', p.accountHolder.trim()]);
+        if (DOM.hasText(p.accountNumber)) payEntries.push(['Account No.', p.accountNumber.trim()]);
+        if (DOM.hasText(p.ifsc)) payEntries.push(['IFSC / Routing', p.ifsc.trim()]);
+        if (DOM.hasText(p.swift)) payEntries.push(['SWIFT / BIC', p.swift.trim()]);
+      }
+      if (showUpiField && DOM.hasText(p.upi)) {
+        payEntries.push(['UPI ID', p.upi.trim()]);
+      }
+      if (DOM.hasText(p.reference)) {
+        const refLabel = method === 'Cheque'
+          ? 'Cheque No.'
+          : method === 'PayPal'
+            ? 'PayPal ID'
+            : 'Transaction Ref';
+        payEntries.push([refLabel, p.reference.trim()]);
+      }
+
+      if (payEntries.length > 0 || DOM.hasText(p.instructions)) {
+        const payBox = DOM.el('div', 'doc-info-section');
+        const heading = DOM.el('div', 'doc-section-label', 'Payment Information');
+        heading.style.color = palette.accentText;
+        payBox.appendChild(heading);
+
+        if (payEntries.length > 0) {
+          const grid = DOM.el('div', 'doc-payment-grid');
+          payEntries.forEach(([k, v]) => {
+            const row = DOM.el('div', 'payment-item');
+            row.appendChild(DOM.el('span', 'payment-k', `${k}: `));
+            row.appendChild(DOM.el('span', 'payment-v', v));
+            grid.appendChild(row);
+          });
+          payBox.appendChild(grid);
+        }
+
+        if (DOM.hasText(p.instructions)) {
+          payBox.appendChild(DOM.el('div', 'doc-body-text multiline-text mt-1', p.instructions.trim()));
+        }
+        blocks.push(payBox);
+      }
+
+      if (DOM.hasText(data.notes)) {
+        const notesBox = DOM.el('div', 'doc-info-section');
+        const heading = DOM.el('div', 'doc-section-label', 'Notes');
+        heading.style.color = palette.accentText;
+        notesBox.appendChild(heading);
+        notesBox.appendChild(DOM.el('div', 'doc-body-text multiline-text', data.notes.trim()));
+        blocks.push(notesBox);
+      }
+
+      if (DOM.hasText(data.terms)) {
+        const termsBox = DOM.el('div', 'doc-info-section');
+        const heading = DOM.el('div', 'doc-section-label', 'Terms & Conditions');
+        heading.style.color = palette.accentText;
+        termsBox.appendChild(heading);
+        termsBox.appendChild(DOM.el('div', 'doc-body-text multiline-text', data.terms.trim()));
+        blocks.push(termsBox);
+      }
+
+      return blocks;
+    },
+
     buildFooter(data, pageNum = 1, totalPages = 1) {
       const hasCustomFooter = DOM.hasText(data.footerText);
       const showPageNumbers = totalPages > 1;
@@ -1091,10 +1227,14 @@
       const tpl = ['classic', 'modern', 'minimal'].includes(data.design?.template)
         ? data.design.template
         : 'classic';
+      const layout = getPageLayoutSpec(data.design?.pageLayout);
       const palette = ColorEngine.getPalette(data.design?.accentColor);
       const docTitle = DOM.hasText(data.invoice?.type) ? data.invoice.type.trim() : 'INVOICE';
 
       const sheet = DOM.el('article', `a4-sheet template-${tpl}`);
+      sheet.style.width = `${layout.widthPx}px`;
+      sheet.style.minHeight = `${layout.heightPx}px`;
+      sheet.style.padding = layout.paddingCss;
       sheet.style.setProperty('--doc-accent', palette.accent);
       sheet.style.setProperty('--doc-accent-text', palette.accentText);
       sheet.style.setProperty('--doc-on-accent', palette.onAccentText);
@@ -1169,23 +1309,39 @@
     },
 
     /**
-     * Explicit Multi-Page A4 Paginator for Export (PDF & JPG).
-     * Measures real rendered DOM heights at exact 794x1123 px (A4 @ 96 DPI)
-     * so rows, totals, and notes never clip or split awkwardly across pages.
+     * True Height-Measured Multi-Page Paginator for Export (PDF & JPG).
+     * Measures real unconstrained DOM flow height against the chosen page size
+     * (A4 / Letter, Portrait / Landscape) so maximum rows pack cleanly per page
+     * without clipping, row splitting, or unnecessary blank pages.
      */
     renderPaginatedExportSheets(data, calc, sandboxEl) {
       sandboxEl.innerHTML = '';
       const tpl = ['classic', 'modern', 'minimal'].includes(data.design?.template)
         ? data.design.template
         : 'classic';
+      const layout = getPageLayoutSpec(data.design?.pageLayout);
       const palette = ColorEngine.getPalette(data.design?.accentColor);
       const docTitle = DOM.hasText(data.invoice?.type) ? data.invoice.type.trim() : 'INVOICE';
 
-      const PAGE_HEIGHT_PX = 1122; // 297mm @ 96dpi
-      const RESERVED_FOOTER_PX = 42;
+      sandboxEl.style.width = `${layout.widthPx}px`;
+      const PAGE_HEIGHT_PX = layout.heightPx;
+      const RESERVED_FOOTER_PX = 40;
+      const MAX_CONTENT_BOTTOM_PX = PAGE_HEIGHT_PX - RESERVED_FOOTER_PX;
+
+      const exceedsPageHeight = (sheetEl) => {
+        // Measure the true bottom of the last child relative to the sheet's top
+        const sheetRect = sheetEl.getBoundingClientRect();
+        const lastChild = sheetEl.lastElementChild;
+        if (!lastChild) return false;
+        const lastRect = lastChild.getBoundingClientRect();
+        const usedHeight = Math.ceil(lastRect.bottom - sheetRect.top);
+        return usedHeight > MAX_CONTENT_BOTTOM_PX || sheetEl.scrollHeight > MAX_CONTENT_BOTTOM_PX;
+      };
 
       const createSheetFrame = (isFirstPage) => {
-        const sheet = DOM.el('article', `a4-sheet export-sheet template-${tpl}`);
+        const sheet = DOM.el('article', `a4-sheet export-sheet measuring template-${tpl}`);
+        sheet.style.width = `${layout.widthPx}px`;
+        sheet.style.padding = layout.paddingCss;
         sheet.style.setProperty('--doc-accent', palette.accent);
         sheet.style.setProperty('--doc-accent-text', palette.accentText);
         sheet.style.setProperty('--doc-on-accent', palette.onAccentText);
@@ -1237,7 +1393,6 @@
             sheet.appendChild(partyBand);
           }
         } else {
-          // Clean continuation header on page 2+
           const contHeader = DOM.el('div', 'doc-continuation-header');
           const leftLabel = DOM.el(
             'span',
@@ -1280,8 +1435,8 @@
 
       allRows.forEach((rowNode) => {
         currentTbody.appendChild(rowNode);
-        if (currentSheet.scrollHeight > PAGE_HEIGHT_PX - RESERVED_FOOTER_PX) {
-          // Move row onto a fresh page with repeated table header
+        // Only break to a new page if there is already at least 1 row on the current page and adding this row exceeds available space
+        if (currentTbody.children.length > 1 && exceedsPageHeight(currentSheet)) {
           currentTbody.removeChild(rowNode);
           currentSheet = createSheetFrame(false);
           pages.push(currentSheet);
@@ -1296,47 +1451,91 @@
         }
       });
 
-      // Totals block: keep intact; move to next page if it overflows
+      // Totals & Bottom Sections (Payment, Notes, Terms)
       const totalsBlock = this.buildTotalsSection(data, calc, palette, tpl);
-      const bottomDetails = this.buildPaymentAndNotesBlock(data, calc, palette);
+      const bottomBlocks = this.buildBottomSectionBlocks(data, calc, palette);
+      const combinedLeft = DOM.el('div', 'doc-bottom-details');
+      bottomBlocks.forEach((b) => combinedLeft.appendChild(b));
 
       const summarySplit = DOM.el('section', 'doc-summary-split');
-      const leftCol = bottomDetails || DOM.el('div', 'doc-bottom-empty');
-      summarySplit.append(leftCol, totalsBlock);
+      summarySplit.append(
+        bottomBlocks.length > 0 ? combinedLeft : DOM.el('div', 'doc-bottom-empty'),
+        totalsBlock
+      );
       currentSheet.appendChild(summarySplit);
 
-      if (currentSheet.scrollHeight > PAGE_HEIGHT_PX - RESERVED_FOOTER_PX) {
+      if (exceedsPageHeight(currentSheet)) {
         currentSheet.removeChild(summarySplit);
 
-        // Try keeping totals on current page if totals alone fit, and move notes/payment to next page
+        // Try fitting Totals alone on the current page first
         const soloTotalsWrap = DOM.el('section', 'doc-summary-split');
         soloTotalsWrap.append(DOM.el('div', 'doc-bottom-empty'), totalsBlock);
         currentSheet.appendChild(soloTotalsWrap);
 
-        if (currentSheet.scrollHeight > PAGE_HEIGHT_PX - RESERVED_FOOTER_PX) {
-          // Neither fits -> move entire summarySplit to new page
+        if (exceedsPageHeight(currentSheet)) {
+          // Totals did not fit -> move entire summarySplit onto a new page
           currentSheet.removeChild(soloTotalsWrap);
           currentSheet = createSheetFrame(false);
           pages.push(currentSheet);
-          const freshSplit = DOM.el('section', 'doc-summary-split');
-          freshSplit.append(bottomDetails || DOM.el('div', 'doc-bottom-empty'), totalsBlock);
-          currentSheet.appendChild(freshSplit);
-        } else if (bottomDetails) {
-          // Totals stayed on current page; move bottomDetails cleanly to next page
+
+          if (bottomBlocks.length > 0) {
+            const freshSplit = DOM.el('section', 'doc-summary-split');
+            const freshLeft = DOM.el('div', 'doc-bottom-details');
+            freshSplit.append(freshLeft, totalsBlock);
+            currentSheet.appendChild(freshSplit);
+
+            // Pack bottom blocks incrementally so long notes/terms flow naturally
+            bottomBlocks.forEach((blk) => {
+              freshLeft.appendChild(blk);
+              if (exceedsPageHeight(currentSheet)) {
+                freshLeft.removeChild(blk);
+                currentSheet = createSheetFrame(false);
+                pages.push(currentSheet);
+                const overflowCol = DOM.el('div', 'doc-bottom-details');
+                overflowCol.appendChild(blk);
+                currentSheet.appendChild(overflowCol);
+              }
+            });
+          } else {
+            const freshSplit = DOM.el('section', 'doc-summary-split');
+            freshSplit.append(DOM.el('div', 'doc-bottom-empty'), totalsBlock);
+            currentSheet.appendChild(freshSplit);
+          }
+        } else if (bottomBlocks.length > 0) {
+          // Totals stayed on current page; flow Payment / Notes / Terms cleanly onto next page(s)
           currentSheet = createSheetFrame(false);
           pages.push(currentSheet);
-          currentSheet.appendChild(bottomDetails);
+          let overflowCol = DOM.el('div', 'doc-bottom-details');
+          currentSheet.appendChild(overflowCol);
+
+          bottomBlocks.forEach((blk) => {
+            overflowCol.appendChild(blk);
+            if (overflowCol.children.length > 1 && exceedsPageHeight(currentSheet)) {
+              overflowCol.removeChild(blk);
+              currentSheet = createSheetFrame(false);
+              pages.push(currentSheet);
+              overflowCol = DOM.el('div', 'doc-bottom-details');
+              overflowCol.appendChild(blk);
+              currentSheet.appendChild(overflowCol);
+            }
+          });
         }
       }
 
-      // Attach footers with accurate "Page X of Y" counts
+      // Finalize exact fixed page dimensions & footers with accurate "Page X of Y"
       const totalPages = pages.length;
       pages.forEach((sheet, idx) => {
+        sheet.classList.remove('measuring');
+        sheet.style.width = `${layout.widthPx}px`;
+        sheet.style.height = `${layout.heightPx}px`;
+        sheet.style.minHeight = `${layout.heightPx}px`;
+        sheet.style.maxHeight = `${layout.heightPx}px`;
+
         const footer = this.buildFooter(data, idx + 1, totalPages);
         if (footer) sheet.appendChild(footer);
       });
 
-      return pages;
+      return { pages, layout };
     }
   };
 
@@ -1377,14 +1576,14 @@
 
       const sandbox = document.getElementById('exportSandbox');
       try {
-        const pages = DocumentRenderer.renderPaginatedExportSheets(invoiceData, calc, sandbox);
+        const { pages, layout } = DocumentRenderer.renderPaginatedExportSheets(invoiceData, calc, sandbox);
         await this.waitForAssets(sandbox);
 
         const { jsPDF } = window.jspdf;
         const pdf = new jsPDF({
-          orientation: 'portrait',
+          orientation: layout.orientation,
           unit: 'mm',
-          format: 'a4',
+          format: layout.format,
           compress: true
         });
 
@@ -1394,12 +1593,12 @@
             useCORS: true,
             backgroundColor: '#FFFFFF',
             logging: false,
-            width: 794,
-            height: 1123
+            width: layout.widthPx,
+            height: layout.heightPx
           });
           const imgData = canvas.toDataURL('image/jpeg', 0.96);
-          if (i > 0) pdf.addPage('a4', 'portrait');
-          pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+          if (i > 0) pdf.addPage(layout.format, layout.orientation);
+          pdf.addImage(imgData, 'JPEG', 0, 0, layout.widthMm, layout.heightMm, undefined, 'FAST');
         }
 
         const safeNum = DOM.sanitizeFilename(invoiceData.invoice?.number || 'Draft');
@@ -1420,7 +1619,7 @@
 
       const sandbox = document.getElementById('exportSandbox');
       try {
-        const pages = DocumentRenderer.renderPaginatedExportSheets(invoiceData, calc, sandbox);
+        const { pages, layout } = DocumentRenderer.renderPaginatedExportSheets(invoiceData, calc, sandbox);
         await this.waitForAssets(sandbox);
 
         const safeNum = DOM.sanitizeFilename(invoiceData.invoice?.number || 'Draft');
@@ -1432,8 +1631,8 @@
             useCORS: true,
             backgroundColor: '#FFFFFF',
             logging: false,
-            width: 794,
-            height: 1123
+            width: layout.widthPx,
+            height: layout.heightPx
           });
 
           const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
@@ -1446,7 +1645,6 @@
           link.click();
           document.body.removeChild(link);
 
-          // Small pause between downloads for multi-page JPGs so browsers don't block multiple downloads
           if (total > 1 && i < total - 1) {
             await new Promise((r) => setTimeout(r, 320));
           }
@@ -1454,7 +1652,7 @@
 
         notify(
           total > 1
-            ? `Exported ${total} A4 JPG pages for Invoice-${safeNum}.`
+            ? `Exported ${total} ${layout.format.toUpperCase()} JPG pages for Invoice-${safeNum}.`
             : `Downloaded Invoice-${safeNum}.jpg`,
           'success'
         );
@@ -1463,6 +1661,17 @@
       } finally {
         sandbox.innerHTML = '';
       }
+    },
+
+    syncPrintPageRule(layoutKey) {
+      const layout = getPageLayoutSpec(layoutKey);
+      let styleEl = document.getElementById('dynamicPrintPageStyle');
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = 'dynamicPrintPageStyle';
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = `@media print { @page { size: ${layout.cssSize}; margin: 0; } }`;
     }
   };
 
@@ -1607,6 +1816,11 @@
             this.checkDuplicateInvoiceNumber();
           } else if (path === 'invoice.currency') {
             this.renderLineItemsEditor();
+          } else if (path === 'design.pageLayout') {
+            ExportEngine.syncPrintPageRule(val);
+            if (this.state.autoFit) {
+              requestAnimationFrame(() => this.fitPreviewToViewport());
+            }
           }
 
           this.updatePreview();
@@ -1720,6 +1934,7 @@
       });
 
       document.getElementById('btnPrint').addEventListener('click', () => {
+        ExportEngine.syncPrintPageRule(this.state.invoice.design?.pageLayout);
         window.print();
       });
 
@@ -1868,6 +2083,7 @@
       this.updatePaymentMethodFieldsUI();
       this.syncTemplateUI();
       this.syncBrandingUI();
+      ExportEngine.syncPrintPageRule(inv.design?.pageLayout);
     },
 
     updatePaymentMethodFieldsUI() {
@@ -2263,7 +2479,9 @@
 
       const target = document.getElementById('liveInvoiceRenderTarget');
       const calc = CalculationEngine.calculate(this.state.invoice);
+      const layout = getPageLayoutSpec(this.state.invoice.design?.pageLayout);
       const sheet = DocumentRenderer.renderFullDocument(this.state.invoice, calc);
+      target.style.width = `${layout.widthPx}px`;
       target.replaceChildren(sheet);
 
       // Re-sync stage dimensions for current zoom without resetting scroll position
@@ -2274,7 +2492,7 @@
       }
 
       const summary = document.getElementById('previewMetaSummary');
-      summary.textContent = `A4 • Total: ${CalculationEngine.formatCurrency(calc.grandTotal, calc.currency)}`;
+      summary.textContent = `${layout.label} • Total: ${CalculationEngine.formatCurrency(calc.grandTotal, calc.currency)}`;
 
       const statusBadge = document.getElementById('editorPaymentStatusBadge');
       const dueHint = document.getElementById('editorBalanceDueText');
@@ -2310,22 +2528,25 @@
     fitPreviewToViewport() {
       const viewport = document.getElementById('previewViewport');
       if (!viewport) return;
+      const layout = getPageLayoutSpec(this.state.invoice.design?.pageLayout);
       const rectWidth = viewport.clientWidth || viewport.getBoundingClientRect().width;
       if (rectWidth <= 0) return;
       const padding = rectWidth < 600 ? 16 : 36;
       const availableW = Math.max(240, rectWidth - padding);
-      const idealZoom = Math.min(1, +(availableW / 794).toFixed(3));
+      const idealZoom = Math.min(1, +(availableW / layout.widthPx).toFixed(3));
       this.setZoom(Math.max(0.3, idealZoom));
     },
 
     setZoom(zoom) {
       this.state.zoom = zoom;
+      const layout = getPageLayoutSpec(this.state.invoice.design?.pageLayout);
       const stage = document.getElementById('previewStage');
       const target = document.getElementById('liveInvoiceRenderTarget');
       const sheet = target.querySelector('.a4-sheet');
-      const docHeight = sheet ? Math.max(1123, sheet.offsetHeight) : 1123;
-      const scaledW = Math.round(794 * zoom);
+      const docHeight = sheet ? Math.max(layout.heightPx, sheet.offsetHeight) : layout.heightPx;
+      const scaledW = Math.round(layout.widthPx * zoom);
       const scaledH = Math.round(docHeight * zoom);
+      target.style.width = `${layout.widthPx}px`;
       target.style.transform = `scale(${zoom})`;
       target.style.transformOrigin = 'top left';
       stage.style.width = `${scaledW}px`;
